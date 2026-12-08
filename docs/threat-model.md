@@ -1,0 +1,111 @@
+# Threat model and limits
+
+Status: planned design. Bracketed numbers point to
+[references.md](references.md).
+
+## What emconr is for
+
+Software that is honest but chatty: a library that reports usage, an update
+check nobody mentioned, an SDK that phones home, an opt-out switch that does
+not cover every path. The maintainer or user runs it on purpose, on their own
+machine or CI, and wants a clear answer.
+
+It is not built to contain malware or software that actively tries to evade
+observation. Use a virtual machine with no network adapter for that.
+
+## Assets
+
+- Integrity of the verdict: a `silent` result must never be reported when the
+  harness was not active.
+- The host's network: no observed traffic may leave the machine.
+- Privacy of the run: receipts must not leak secrets from command lines,
+  environment values, or payloads.
+
+## Trust boundaries
+
+- emconr's supervisor process is trusted. The subject program and everything
+  it starts are not.
+- Data read from the subject's memory is untrusted input to emconr's parsers
+  (DNS, TLS, HTTP). Parsers are bounded and fuzzed.
+- `EGRESS.toml` is trusted configuration reviewed like code.
+
+## Known limits
+
+### Time-of-check, time-of-use
+
+A multithreaded subject can change a `sockaddr` after emconr reads it and
+before the kernel uses it. The kernel documentation calls `CONTINUE` racy for
+this reason [2]. emconr never lets a non-local destination continue, so a
+swapped address can only turn a refusal into a different refusal. Local
+destinations do continue; a subject could race a loopback connect into a
+non-local one. Mitigation: sink mode, where there is no route out at all, is
+the stronger setting, and `both` combines the two.
+
+### `no_new_privs` and setuid programs
+
+Installing a filter unprivileged requires `no_new_privs`, which prevents
+setuid and file capability elevation in the subject and its children [9].
+Programs that rely on setuid helpers will behave differently under emconr.
+That is a limit of the method, not something to work around.
+
+### Children and exec
+
+Filters are inherited across `fork` and kept across `execve` [1], so helper
+processes are covered. Processes started outside the subject's tree (a
+daemon already running, a systemd unit) are not.
+
+### Delegated egress
+
+A subject can ask another process to make a connection: a resolver helper
+over a Unix socket (the prototype saw glibc try the nscd socket first; see
+[research.md](research.md)), a D-Bus service, a container daemon socket, or a
+desktop portal. emconr records the Unix socket connect, but it cannot see
+what the other process does. Treat recorded Unix socket destinations as
+possible delegation and deny them in `EGRESS.toml` when in doubt.
+
+### io_uring and other paths
+
+io_uring bypasses syscall-based monitoring [11]; emconr blocks its setup
+[5]. TCP Fast Open sends data with `sendto` on an unconnected socket, which
+the filter sees. Raw sockets need `CAP_NET_RAW`, which an unprivileged run
+does not have. Descriptors inherited from the parent are a gap: emconr starts
+the subject with only standard input, output, and error.
+
+### Architecture tricks
+
+On x86_64, the x32 ABI uses different syscall numbers with a marker bit. The
+filter checks the architecture field and kills on the x32 bit, as the seccomp
+documentation recommends checking the architecture [1] [8].
+
+### Harness detection
+
+The subject can read `/proc/self/status` and see `Seccomp: 2` and the filter
+count [7]. It can also notice that every lookup fails or that every address
+answers. A program that changes behavior when observed can produce a clean
+receipt. This is why emconr targets honest software.
+
+### Coverage
+
+A receipt covers the code paths the run exercised for the time it ran. Timed
+beacons can fire minutes after start; one reported cadence is every ten
+minutes [51]. Use soak mode for long-running services. A `silent` verdict is
+not proof that the program never sends data. Receipts say so in `limits`.
+
+### Kernel and environment
+
+- Kernel 5.6 or newer for the default mode [3].
+- `process_vm_readv` is subject to a ptrace access check [4]. Yama's
+  default restricted mode still allows a parent to read its own descendants,
+  which is how emconr is laid out; stricter Yama modes block it [74]. Some
+  container policies may also block it. `emconr doctor` and the built-in
+  canary detect this, and the verdict becomes `inconclusive`.
+- Sink mode needs capabilities inside an unprivileged user namespace, which
+  Ubuntu 24.04 denies by default to unconfined programs [12] [13].
+
+## Safety rules for emconr itself
+
+- emconr makes no network calls. CI will run emconr under emconr.
+- Receipts redact command lines by default and never store environment
+  values or payload bytes.
+- The MCP server cannot start processes unless started with `--allow-run`.
+- No feature intercepts traffic of processes emconr did not start.

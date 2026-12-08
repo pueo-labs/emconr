@@ -1,0 +1,36 @@
+# Decisions
+
+Numbered and append-only. A later decision can replace an earlier one by
+saying so. Bracketed numbers point to [references.md](references.md).
+
+1. **Separate repository from privr.** privr's product scope explicitly
+   excludes traffic interception and proof that an application never sends
+   data [69]. emconr is that missing piece as its own small tool.
+2. **Seccomp user notification is the default mode.** It needs no root and no
+   user namespace [1] [9], so it works under the Ubuntu 24.04 user namespace
+   restriction [12].
+3. **Never `CONTINUE` a non-local destination.** The kernel documents a
+   time-of-check, time-of-use race for `CONTINUE` [2]. Non-local attempts are
+   refused or faked, never allowed through.
+4. **Block io_uring.** `io_uring_setup` returns `ENOSYS` inside the run [5]
+   [11].
+5. **Loopback port 53 is egress.** Local DNS stubs forward upstream [14].
+6. **Kernel floor 5.6** for `pidfd_getfd` [3]; use
+   `WAIT_KILLABLE_RECV` when available (5.19) [1].
+7. **Sink mode is optional** and reports `unavailable` with a reason when
+   namespaces lack capabilities [12] [13].
+8. **No async runtime, no C dependencies, no eBPF.** See
+   [design.md](design.md).
+9. **Hand-written BPF.** The latest seccompiler release lacks user
+   notification [17]; the filter is a few instructions.
+10. **`inconclusive` is a first-class verdict with its own exit code.** A
+    harness that cannot show it was active must not report `silent`.
+11. **Canary self-test.** Following the positive-control pattern projects
+    already use [47] [48], every `check` run starts a built-in canary that
+    must be caught before results count.
+12. **Receipts store metadata, never payloads.** Destination, port, DNS name,
+    SNI, Host, sizes. Command lines are redacted unless `--keep-argv`.
+13. **emconr does not sign.** It can emit an in-toto Statement [62]; signing
+    belongs to CI [64].
+14. **MCP server is read-only by default.** Running commands needs
+    `--allow-run`.
