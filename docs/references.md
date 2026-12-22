@@ -104,3 +104,4 @@ time). Counts change; treat them as a snapshot.
 ## Additional system references
 
 74. ptrace(2), Linux man-pages (Yama `ptrace_scope` modes). https://man7.org/linux/man-pages/man2/ptrace.2.html
+75. in-toto Attestation Framework, new predicate guidelines (checked 2026-12-22). https://github.com/in-toto/attestation/blob/main/docs/new_predicate_guidelines.md

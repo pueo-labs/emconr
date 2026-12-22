@@ -34,3 +34,13 @@ saying so. Bracketed numbers point to [references.md](references.md).
     belongs to CI [64].
 14. **MCP server is read-only by default.** Running commands needs
     `--allow-run`.
+15. **Owner-independent in-toto `predicateType` URI.** Use
+    `https://pueo.io/attestation/emconr-receipt/v1` rather than a URI tied to a
+    repository hosting owner. It remains provisional until version 1.0, and
+    upstream vetting into `in-toto.io/attestation/` [75] is planned once
+    receipt v1 stabilizes.
+16. **Self-hosted CI while private.** While `pueo-labs/emconr` is private, its
+    own CI runs exclusively on the self-hosted Linux runners with no hosted
+    fallback. Adopter compatibility with GitHub-hosted Ubuntu runners [68]
+    remains a separate goal in [design.md](design.md), to be checked in a
+    scheduled hosted-runner job once the repository is public.

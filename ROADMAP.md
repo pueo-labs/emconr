@@ -27,7 +27,9 @@ README status in the same change.
 - [ ] JSON Schema files for both formats, with valid and invalid examples.
 
 ### 1. `emconr doctor`
-- [ ] Cargo project, CI (fmt, clippy, test, deny) on GitHub-hosted runners.
+- [ ] Cargo project, CI (fmt, clippy, test, deny) on the self-hosted Linux
+      runners while the repository is private, with a separately scheduled
+      GitHub-hosted Ubuntu compatibility check once the repository is public.
 - [ ] Report kernel version, seccomp availability, user notification
       support, `pidfd_getfd`, Yama mode, user namespace and TUN availability,
       and the Ubuntu AppArmor restriction.
