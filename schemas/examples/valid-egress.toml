@@ -1,0 +1,29 @@
+version = 1
+
+[subject]
+name = "myapp"
+
+[defaults]
+loopback = "tree"
+unix = "allow"
+duration = "60s"
+mode = "seccomp"
+
+[[allow]]
+id = "update-check"
+host = "updates.example.org"
+ports = [443]
+proto = "tcp"
+why = "Update check, only when --check-updates is passed"
+
+[[scenario]]
+name = "offline-default"
+run = ["./target/release/myapp", "sync", "--dry-run"]
+expect = "silent"
+
+[[scenario]]
+name = "update-check"
+run = ["./target/release/myapp", "--check-updates"]
+env = { DO_NOT_TRACK = "1" }
+expect = "declared"
+duration = "30s"

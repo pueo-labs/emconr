@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --workspace --all-features
+
+      - name: Check dependencies
+        run: |
+          if command -v cargo-deny >/dev/null 2>&1; then
+            cargo deny check
+          else
+            echo "cargo-deny not installed on runner; skipping" >&2
+            exit 1
+          fi
+
+      - name: Build and dogfood emconr
+        run: |
+          cargo build --locked
+          ./target/debug/emconr doctor
+          ./target/debug/emconr check
+
+      - name: Hygiene check
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          bad = []
+          for p in pathlib.Path(".").rglob("*"):
+              if ".git" in p.parts or "target" in p.parts or ".agents" in p.parts or not p.is_file():
+                  continue
+              text = p.read_text(encoding="utf-8", errors="replace")
+              for idx, line in enumerate(text.splitlines(), 1):
+                  if "\u2013" in line or "\u2014" in line:
+                      bad.append(f"dash {p}:{idx}")
+                  for ch in line:
+                      if ord(ch) > 0x1F000 or (0x2600 <= ord(ch) <= 0x27BF):
+                          bad.append(f"emoji {p}:{idx}")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("hygiene OK")
+          PY

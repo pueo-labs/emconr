@@ -105,3 +105,6 @@ time). Counts change; treat them as a snapshot.
 
 74. ptrace(2), Linux man-pages (Yama `ptrace_scope` modes). https://man7.org/linux/man-pages/man2/ptrace.2.html
 75. in-toto Attestation Framework, new predicate guidelines (checked 2026-12-22). https://github.com/in-toto/attestation/blob/main/docs/new_predicate_guidelines.md
+76. nss-resolve(8), Linux man-pages (checked 2026-12-22). https://man7.org/linux/man-pages/man8/nss-resolve.8.html
+77. resolv.conf(5), Linux man-pages. https://man7.org/linux/man-pages/man5/resolv.conf.5.html
+78. Canarytokens DNS token guide (checked 2026-12-22). https://docs.canarytokens.org/guide/dns-token.html

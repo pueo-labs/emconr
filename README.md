@@ -6,9 +6,11 @@ emconr will run a program with the network unplugged but pretending to work,
 record every host it tries to reach, and fail CI on anything you did not
 declare. Nothing leaves the machine. No root. One static binary.
 
-> **Status: planned, not built.** This repository holds the research, design,
-> and roadmap. There is no code yet. Every command and output below shows the
-> intended behavior, not something you can run today.
+> **Status: early development (pre-release).** Core `seccomp` mode
+> (`doctor`, `run`, `check`, `explain`, `demo`), `EGRESS.toml` v1, receipt v1,
+> `--intoto` wrapping, DNS question capture, and default refusal of built-in
+> delegating resolver Unix sockets are implemented. Sink mode, soak mode, and
+> the MCP server remain planned. No release exists yet.
 
 ```text
 $ emconr run -- ./myapp sync                       # planned

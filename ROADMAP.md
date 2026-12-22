@@ -8,13 +8,16 @@ receipt, needs no root, and nothing leaves the machine.
 
 ## Current state
 
-- Research, design, and formats are written (`docs/`).
-- No code exists. No release exists. Every command in the documentation is
-  planned behavior.
-- Feasibility was checked with throwaway prototypes kept outside this
-  repository: unprivileged seccomp user notification with argument reading
-  and io_uring blocking, and a smoltcp AnyIP sink on a TUN device inside an
-  unprivileged namespace ([research](docs/research.md)).
+- Research, design, formats, and JSON Schemas (`schemas/`) are written.
+- Core Rust CLI is implemented (`doctor`, `run`, `check`, `explain`, `demo`):
+  hand-written classic BPF filter, seccomp user-notification supervisor,
+  canary self-test, DNS question capture, built-in refusal of delegating
+  resolver Unix sockets (`/run/systemd/resolve/io.systemd.Resolve`,
+  `/run/nscd/socket`, `/run/avahi-daemon/socket`), `EGRESS.toml` parser,
+  receipt v1 JSON writer, and `--intoto` Statement wrapper.
+- False-silent corpus (`#4`), `loopback = "tree"`, in-supervisor DNS
+  responder and sink (`#3`), soak mode, and MCP server remain planned.
+- No release exists yet.
 
 ## Milestones
 
@@ -24,41 +27,42 @@ README status in the same change.
 ### 0. Documents and schemas
 - [x] Research, design, threat model, use cases, references.
 - [x] `EGRESS.toml` v1 and receipt v1 drafts.
-- [ ] JSON Schema files for both formats, with valid and invalid examples.
+- [x] JSON Schema files for both formats, with valid and invalid examples.
 
 ### 1. `emconr doctor`
-- [ ] Cargo project, CI (fmt, clippy, test, deny) on the self-hosted Linux
+- [x] Cargo project, CI (fmt, clippy, test, deny) on the self-hosted Linux
       runners while the repository is private, with a separately scheduled
       GitHub-hosted Ubuntu compatibility check once the repository is public.
-- [ ] Report kernel version, seccomp availability, user notification
+- [x] Report kernel version, seccomp availability, user notification
       support, `pidfd_getfd`, Yama mode, user namespace and TUN availability,
       and the Ubuntu AppArmor restriction.
-- [ ] Canary self-test: a built-in child that must be caught.
+- [x] Canary self-test: a built-in child that must be caught.
 
 ### 2. Seccomp deny and record
-- [ ] Hand-written BPF filter with architecture and x32 checks.
-- [ ] Supervisor for `connect`, `sendto`, `sendmsg`, `sendmmsg`.
-- [ ] Refuse non-local destinations; pass local ones; record everything.
-- [ ] False-pass guards: tests proving a missing filter or a missed canary
+- [x] Hand-written BPF filter with architecture and x32 checks.
+- [x] Supervisor for `connect`, `sendto`, `sendmsg`, `sendmmsg`.
+- [x] Refuse non-local destinations; pass local ones; record everything.
+- [x] False-pass guards: tests proving a missing filter or a missed canary
       can never yield `silent`.
 
 ### 3. Receipt, manifest, and `check` (the core loop)
-- [ ] Receipt v1 writer with redaction defaults.
-- [ ] `EGRESS.toml` parser, matching rules, verdicts, exit codes.
-- [ ] `emconr check` running every scenario.
+- [x] Receipt v1 writer with redaction defaults.
+- [x] `EGRESS.toml` parser, matching rules, verdicts, exit codes.
+- [x] `emconr check` running every scenario.
 
 ### 4. Demo
-- [ ] `emconr demo` with a bundled noisy fixture.
+- [x] `emconr demo` with a bundled noisy fixture.
 - [ ] A recorded terminal session for the README.
 
 ### 5. DNS names, Unix sockets, io_uring
-- [ ] Fake success on port 53 and DNS question capture.
-- [ ] Loopback port 53 treated as egress.
-- [ ] Unix socket destinations recorded and matchable.
-- [ ] `io_uring_setup` blocked and reported in `coverage`.
+- [x] DNS question capture on port 53 (in-supervisor answering planned next).
+- [x] Loopback port 53 treated as egress.
+- [x] Unix socket destinations recorded and matchable; built-in delegating
+      resolver sockets refused and recorded by default.
+- [x] `io_uring_setup` blocked and reported in `coverage`.
 
 ### 6. Dogfooding
-- [ ] emconr runs under emconr in its own CI.
+- [x] emconr runs under emconr in its own CI.
 - [ ] `EGRESS.toml` added to the maintainer's other local-first tools.
 
 ### 7. Sink mode

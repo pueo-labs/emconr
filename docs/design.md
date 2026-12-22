@@ -1,7 +1,9 @@
 # Design
 
-Status: planned. Nothing here is implemented yet. Bracketed numbers point to
-[references.md](references.md).
+Status: core seccomp mode, `doctor`, `check`, `explain`, `demo`, DNS
+question capture, and built-in resolver socket refusal are implemented.
+Optional sink mode, soak mode, and MCP server remain planned. Bracketed
+numbers point to [references.md](references.md).
 
 ## Goals
 
@@ -34,9 +36,15 @@ Status: planned. Nothing here is implemented yet. Bracketed numbers point to
 4. For each notification the supervisor reads the arguments with
    `process_vm_readv` [4], checks `SECCOMP_IOCTL_NOTIF_ID_VALID` [2], and
    responds:
-   - Loopback (except port 53) and Unix sockets: `CONTINUE`, recorded.
-   - UDP to port 53, or a send on such a socket: fake success, DNS question
-     recorded.
+   - Built-in delegating resolver and forwarding Unix sockets
+     (`/run/systemd/resolve/io.systemd.Resolve` [76], `/run/nscd/socket`,
+     `/run/avahi-daemon/socket`, including normalized `/var/run/...` paths):
+     refused with `ECONNREFUSED` and recorded as `delegated_resolver` unless
+     explicitly allowed in `EGRESS.toml`.
+   - Other Unix sockets and loopback (except port 53): `CONTINUE`, recorded.
+   - UDP to port 53 (including loopback port 53), or a send on such a socket:
+     DNS question recorded and refused with `ECONNREFUSED` (in-supervisor
+     answering is planned next).
    - Any other destination: `ECONNREFUSED` for `connect`, fake success for
      datagram sends. Recorded.
 5. When the command exits, or the duration ends, emconr writes the report and

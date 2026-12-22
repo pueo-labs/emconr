@@ -57,11 +57,16 @@ daemon already running, a systemd unit) are not.
 ### Delegated egress
 
 A subject can ask another process to make a connection: a resolver helper
-over a Unix socket (the prototype saw glibc try the nscd socket first; see
-[research.md](research.md)), a D-Bus service, a container daemon socket, or a
-desktop portal. emconr records the Unix socket connect, but it cannot see
-what the other process does. Treat recorded Unix socket destinations as
-possible delegation and deny them in `EGRESS.toml` when in doubt.
+over a Unix socket (`systemd-resolved` at
+`/run/systemd/resolve/io.systemd.Resolve` [76], `nscd` at `/run/nscd/socket`,
+or `avahi-daemon` at `/run/avahi-daemon/socket`), a D-Bus service (including
+`org.freedesktop.resolve1`), a container daemon socket, or a desktop portal.
+By default emconr refuses and records connects to the three built-in resolver
+Unix sockets so glibc falls through to UDP port 53 where the name is captured
+(a DNS lookup itself can leak data [78]). Other Unix socket destinations are
+recorded as possible delegation and should be denied in `EGRESS.toml` when in
+doubt. D-Bus `org.freedesktop.resolve1` remains a documented limit pending a
+separate decision.
 
 ### io_uring and other paths
 

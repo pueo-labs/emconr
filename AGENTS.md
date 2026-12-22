@@ -7,8 +7,11 @@ receipt. A wrong `silent` verdict is the worst possible bug.
 
 ## Current stage
 
-Documents only. There is no code yet. Do not describe planned behavior as
-working anywhere in the repository, issues, or pull requests.
+Early development (pre-release). Core `seccomp` mode (`doctor`, `run`,
+`check`, `explain`, `demo`), `EGRESS.toml` v1, receipt v1, `--intoto`
+wrapping, DNS question capture, and default refusal of built-in resolver Unix
+sockets are implemented. Optional sink mode, soak mode, and MCP server remain
+planned. Do not describe unbuilt features as working.
 
 ## Layout and seams (planned)
 
@@ -61,7 +64,7 @@ Work here may come from several agent tools, and sessions can end partway throug
 - Instruction files name no individuals. Say "the owner" or "the maintainer".
 <!-- end agent-baseline v1 -->
 
-## Verify (planned, once code exists)
+## Verify
 
 ```bash
 cargo fmt --all -- --check

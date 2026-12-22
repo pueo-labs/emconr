@@ -1,7 +1,7 @@
 # Receipt format v1
 
-Status: planned. Nothing writes receipts yet. Bracketed numbers point to
-[references.md](references.md).
+Status: implemented v1 (written by `emconr run`, `check`, and `demo`).
+Bracketed numbers point to [references.md](references.md).
 
 A receipt is a JSON file describing one emconr run. It is evidence about that
 run only. It records metadata (destinations, names, sizes), never payload
@@ -77,15 +77,25 @@ bytes.
   can contain secrets.
 - `environment.names_set`: names of variables set by the scenario, never
   values.
-- `coverage`: what the harness can show about itself. Any value other than
-  `active`, `blocked`, `observed`, or `not_requested` makes the verdict
-  `inconclusive`.
+- `environment.names_removed`: names of CI marker variables removed before
+  exec (planned in the next change), never values.
+- `coverage`: what the harness can show about itself (`seccomp`, `io_uring`,
+  `sink`, `canary`, `supervisor`). Any value other than `active`, `blocked`,
+  `observed`, or `not_requested` (or `healthy` for `supervisor`) makes the
+  verdict `inconclusive`.
+- `process_coverage`: `full_tree` or `client_only` (set when a run declares
+  access to a loopback service started outside the subject tree).
+- `events[].kind`: `egress`, `dns_query`, `delegated_resolver`,
+  `delegated_loopback`, `non_loopback_listen`, `local_unix`, or
+  `local_loopback`.
 - `events[].action`: `denied`, `faked`, `sunk`, or `allowed_local`.
 - `events[].declared`: the `allow[].id` that matched, or `null`.
-- `events[]` may also carry `sni`, `http_host`, `unix_path`, and `bytes`.
+- `events[]` may also carry `qtype`, `sni`, `http_host`, `unix_path`,
+  `bytes`, and `tree_owned`.
 - `verdict`: `silent`, `matches_declared`, `undeclared_egress`, or
   `inconclusive`.
-- `limits`: plain-language statements of what the run did not cover.
+- `limits`: plain-language statements of what the run did not cover,
+  including the built-in resolver Unix sockets refused by default.
 
 ## in-toto Statement wrapping
 
