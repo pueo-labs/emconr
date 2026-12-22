@@ -41,7 +41,18 @@ numbers point to [references.md](references.md).
      `/run/avahi-daemon/socket`, including normalized `/var/run/...` paths):
      refused with `ECONNREFUSED` and recorded as `delegated_resolver` unless
      explicitly allowed in `EGRESS.toml`.
-   - Other Unix sockets and loopback (except port 53): `CONTINUE`, recorded.
+   - `bind` and `listen` execute on the subject's behalf via `pidfd_getfd`
+     (no `CONTINUE`). Loopback listeners started by the subject tree are
+     tracked [79]; non-loopback `listen` calls are refused with `EACCES` and
+     recorded as `non_loopback_listen`.
+   - Loopback connects (except port 53) under default `loopback = "tree"`
+     execute on the subject's behalf only when the destination port was bound
+     inside the subject tree. Outside-tree loopback connects are refused with
+     `ECONNREFUSED` and recorded as `delegated_loopback` (or allowed with
+     `process_coverage: "client_only"` when explicitly declared).
+   - Other Unix sockets: `CONTINUE`, recorded.
+   - Descriptor lookup faults and handler panics fail closed to
+     `inconclusive` (exit 2) rather than continuing [81].
    - UDP to port 53 (including loopback port 53), or a send on such a socket:
      DNS question recorded and refused with `ECONNREFUSED` (in-supervisor
      answering is planned next).

@@ -13,10 +13,13 @@ receipt, needs no root, and nothing leaves the machine.
   hand-written classic BPF filter, seccomp user-notification supervisor,
   canary self-test, DNS question capture, built-in refusal of delegating
   resolver Unix sockets (`/run/systemd/resolve/io.systemd.Resolve`,
-  `/run/nscd/socket`, `/run/avahi-daemon/socket`), `EGRESS.toml` parser,
+  `/run/nscd/socket`, `/run/avahi-daemon/socket`), `loopback = "tree"` with
+  on-behalf `bind`/`listen`/`connect`, non-loopback `listen` refusal, CI
+  marker stripping, fail-closed supervisor fault handling, the 15-row
+  false-silent corpus (`tests/false_silent.rs`), `EGRESS.toml` parser,
   receipt v1 JSON writer, and `--intoto` Statement wrapper.
-- False-silent corpus (`#4`), `loopback = "tree"`, in-supervisor DNS
-  responder and sink (`#3`), soak mode, and MCP server remain planned.
+- In-supervisor DNS responder and sink (`#3`), soak mode, and MCP server
+  remain planned.
 - No release exists yet.
 
 ## Milestones

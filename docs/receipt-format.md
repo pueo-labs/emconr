@@ -78,7 +78,7 @@ bytes.
 - `environment.names_set`: names of variables set by the scenario, never
   values.
 - `environment.names_removed`: names of CI marker variables removed before
-  exec (planned in the next change), never values.
+  exec (unless `--keep-ci-env` or overridden by scenario `env`), never values.
 - `coverage`: what the harness can show about itself (`seccomp`, `io_uring`,
   `sink`, `canary`, `supervisor`). Any value other than `active`, `blocked`,
   `observed`, or `not_requested` (or `healthy` for `supervisor`) makes the

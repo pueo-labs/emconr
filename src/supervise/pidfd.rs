@@ -112,3 +112,94 @@ pub fn socket_peer_bytes(fd: &OwnedFd) -> io::Result<Vec<u8>> {
     let take = (len as usize).min(storage.len());
     Ok(storage[..take].to_vec())
 }
+
+/// Reads the local bound sockaddr of a socket descriptor via `getsockname`.
+pub fn socket_local_bytes(fd: &OwnedFd) -> io::Result<Vec<u8>> {
+    let mut storage = [0u8; 128];
+    let mut len: socklen_t = storage.len() as socklen_t;
+    // SAFETY: fd is open and storage has capacity len.
+    let rc = unsafe {
+        libc::getsockname(
+            fd.as_raw_fd(),
+            storage.as_mut_ptr().cast::<libc::sockaddr>(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let take = (len as usize).min(storage.len());
+    Ok(storage[..take].to_vec())
+}
+
+/// Executes `bind` on a duplicated socket descriptor using supervisor-owned memory
+/// (eliminating TOCTOU races versus `SECCOMP_USER_NOTIF_FLAG_CONTINUE`).
+pub fn bind_on_behalf(fd: &OwnedFd, raw_addr: &[u8]) -> io::Result<()> {
+    // SAFETY: fd is a valid socket descriptor and raw_addr holds socklen bytes.
+    let rc = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            raw_addr.as_ptr().cast::<libc::sockaddr>(),
+            raw_addr.len() as socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Executes `listen` on a duplicated socket descriptor.
+pub fn listen_on_behalf(fd: &OwnedFd, backlog: c_int) -> io::Result<()> {
+    // SAFETY: fd is a valid socket descriptor.
+    let rc = unsafe { libc::listen(fd.as_raw_fd(), backlog) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Executes `connect` on a duplicated socket descriptor using supervisor-owned memory
+/// (eliminating TOCTOU races versus `SECCOMP_USER_NOTIF_FLAG_CONTINUE`).
+pub fn connect_on_behalf(fd: &OwnedFd, raw_addr: &[u8]) -> io::Result<()> {
+    // SAFETY: fd is a valid socket descriptor and raw_addr holds socklen bytes.
+    let rc = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            raw_addr.as_ptr().cast::<libc::sockaddr>(),
+            raw_addr.len() as socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Executes `sendto` on a duplicated socket descriptor using supervisor-owned buffers.
+pub fn sendto_on_behalf(
+    fd: &OwnedFd,
+    payload: &[u8],
+    flags: c_int,
+    raw_addr: Option<&[u8]>,
+) -> io::Result<isize> {
+    let (ptr, len) = match raw_addr {
+        Some(a) => (a.as_ptr().cast::<libc::sockaddr>(), a.len() as socklen_t),
+        None => (std::ptr::null(), 0),
+    };
+    // SAFETY: fd is a valid socket descriptor; payload and optional raw_addr are valid slices.
+    let n = unsafe {
+        libc::sendto(
+            fd.as_raw_fd(),
+            payload.as_ptr().cast::<libc::c_void>(),
+            payload.len(),
+            flags,
+            ptr,
+            len,
+        )
+    };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n)
+}

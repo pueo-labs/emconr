@@ -108,3 +108,7 @@ time). Counts change; treat them as a snapshot.
 76. nss-resolve(8), Linux man-pages (checked 2026-12-22). https://man7.org/linux/man-pages/man8/nss-resolve.8.html
 77. resolv.conf(5), Linux man-pages. https://man7.org/linux/man-pages/man5/resolv.conf.5.html
 78. Canarytokens DNS token guide (checked 2026-12-22). https://docs.canarytokens.org/guide/dns-token.html
+79. Debian Policy Manual section 4.9, Main building script (checked 2026-12-22). https://www.debian.org/doc/debian-policy/ch-source.html
+80. NVIDIA NeMo Guardrails v0.22.0 telemetry documentation (checked 2026-12-22). https://docs.nvidia.com/nemo/guardrails/v0.22.0/resources/telemetry
+81. Subtrace engine panic safe mode (`cmd/run/engine/engine.go`, checked 2026-12-22). https://github.com/subtrace/subtrace/blob/e3e3546b367ecc23d5fe5642491526ee969a6ff2/cmd/run/engine/engine.go#L227-L266
+82. sandlock network module split (`crates/sandlock-core/src/network/mod.rs`, checked 2026-12-22). https://github.com/multikernel/sandlock/blob/ffe7ff2c56e61b12b1194988c53fc97e6a8566d7/crates/sandlock-core/src/network/mod.rs#L1-L21

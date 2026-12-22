@@ -107,6 +107,25 @@ not proof that the program never sends data. Receipts say so in `limits`.
 - Sink mode needs capabilities inside an unprivileged user namespace, which
   Ubuntu 24.04 denies by default to unconfined programs [12] [13].
 
+## False-silent corpus
+
+The test suite in `tests/false_silent.rs` guards 15 delegation, suppression,
+and harness-fault paths. Rows 1 to 14 must never yield `silent`; row 15 is a
+documented coverage limit:
+
+| # | Path | Handling |
+| --- | --- | --- |
+| 1 to 3 | Lookup via systemd-resolved, nscd, or avahi Unix sockets [76] | Refused (`ECONNREFUSED`), `delegated_resolver`, `undeclared_egress` |
+| 4 | Outside-tree loopback HTTP or SOCKS proxy (non-53) | Refused (`ECONNREFUSED`), `delegated_loopback`, `undeclared_egress` |
+| 5 | Outside-tree loopback service [79] | Refused (`ECONNREFUSED`), `delegated_loopback`; if declared, `client_only` |
+| 6 | Non-loopback `bind` and `listen` (`0.0.0.0`, `::`, public IP) | Refused (`EACCES`), `non_loopback_listen`, `undeclared_egress` |
+| 7 | Telemetry disabled when CI markers are set [80] | CI markers stripped by default; names logged in `environment.names_removed` |
+| 8 | Unknown socket descriptor or wrong-process lookup | Per-notification TGID lookup; fails closed with `EIO` -> `inconclusive` (exit 2) |
+| 9 | Supervisor handler panic [81] | Caught with `catch_unwind`, subject killed -> `inconclusive` (exit 2) |
+| 10 to 13 | glibc `sendto`/`sendmmsg`, connected `write`, `send` | Trapped and recorded as `dns_query` or `egress` |
+| 14 | `io_uring_setup` [5] [11] | Returns `ENOSYS`; unblocked state yields `inconclusive` (exit 2) |
+| 15 | Beacon firing after scenario ends [51] | Documented in receipt `limits` (use soak mode) |
+
 ## Safety rules for emconr itself
 
 - emconr makes no network calls. CI will run emconr under emconr.
