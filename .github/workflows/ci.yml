@@ -11,6 +11,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Locate toolchain
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          echo "HOME=$HOME"
+          ls -la "$HOME/.cargo/bin" 2>&1 || true
+          cat /proc/sys/kernel/osrelease 2>&1 || true
+          cat /proc/sys/kernel/yama/ptrace_scope 2>&1 || true
+
+      - name: Install Rust toolchain if missing
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            echo "cargo not found on runner (even in $HOME/.cargo/bin)" >&2
+            exit 1
+          fi
+          rustc --version
+          cargo --version
+          cargo fmt --version
+          cargo clippy --version
+          cargo deny --version || true
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
