@@ -44,3 +44,15 @@ saying so. Bracketed numbers point to [references.md](references.md).
     fallback. Adopter compatibility with GitHub-hosted Ubuntu runners [68]
     remains a separate goal in [design.md](design.md), to be checked in a
     scheduled hosted-runner job once the repository is public.
+17. **Refuse known delegating resolver Unix sockets by default.** Connects to
+    `/run/systemd/resolve/io.systemd.Resolve`, `/run/nscd/socket`, and
+    `/run/avahi-daemon/socket` (including normalized `/var/run/...` paths) are
+    refused with `ECONNREFUSED` and recorded as `delegated_resolver` events by
+    default even when `defaults.unix = "allow"`. On systemd hosts using
+    `nss-resolve` [76], allowing the socket lets lookups leave through
+    `systemd-resolved` without exposing the DNS name (a DNS lookup itself can
+    exfiltrate data [78]). Refusing the socket causes glibc to fall through to
+    the `dns` module on UDP port 53, where emconr captures the name. Refused
+    resolver sockets are listed in the receipt's `limits`. D-Bus
+    `org.freedesktop.resolve1` remains a documented limit pending a separate
+    decision.

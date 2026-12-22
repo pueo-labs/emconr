@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo.io/schemas/emconr-receipt.v1.schema.json",
+  "title": "emconr receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "tool",
+    "run",
+    "subject",
+    "environment",
+    "coverage",
+    "process_coverage",
+    "events",
+    "summary",
+    "verdict",
+    "limits"
+  ],
+  "properties": {
+    "schema": { "const": "emconr.receipt/v1" },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "started_at",
+        "duration_ms",
+        "mode",
+        "kernel",
+        "arch",
+        "timed_out"
+      ],
+      "properties": {
+        "scenario": { "type": ["string", "null"] },
+        "started_at": { "type": "string", "minLength": 1 },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "mode": {
+          "type": "array",
+          "items": { "enum": ["seccomp", "sink"] }
+        },
+        "kernel": { "type": "string" },
+        "arch": { "type": "string" },
+        "subject_exit": { "type": ["integer", "null"] },
+        "timed_out": { "type": "boolean" }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "argv"],
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "path": { "type": "string" },
+        "sha256": { "type": "string" },
+        "interpreter": { "type": ["string", "null"] },
+        "argv": {
+          "oneOf": [
+            { "const": "redacted" },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        }
+      }
+    },
+    "manifest": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string" },
+        "sha256": { "type": "string" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["names_set", "names_removed"],
+      "properties": {
+        "names_set": { "type": "array", "items": { "type": "string" } },
+        "names_removed": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seccomp", "io_uring", "sink", "canary", "supervisor"],
+      "properties": {
+        "seccomp": { "type": "string" },
+        "io_uring": { "type": "string" },
+        "sink": { "type": "string" },
+        "canary": { "type": "string" },
+        "supervisor": { "type": "string" }
+      }
+    },
+    "process_coverage": { "enum": ["full_tree", "client_only"] },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "seq",
+          "t_ms",
+          "pid",
+          "comm",
+          "syscall",
+          "kind",
+          "family",
+          "action",
+          "declared"
+        ],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 1 },
+          "t_ms": { "type": "integer", "minimum": 0 },
+          "pid": { "type": "integer", "minimum": 1 },
+          "comm": { "type": "string" },
+          "syscall": { "type": "string" },
+          "kind": {
+            "enum": [
+              "egress",
+              "dns_query",
+              "delegated_resolver",
+              "delegated_loopback",
+              "non_loopback_listen",
+              "local_unix",
+              "local_loopback"
+            ]
+          },
+          "family": { "type": "string" },
+          "proto": { "type": ["string", "null"] },
+          "dst": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["ip", "port"],
+            "properties": {
+              "ip": { "type": "string" },
+              "port": { "type": "integer", "minimum": 0, "maximum": 65535 }
+            }
+          },
+          "dns_name": { "type": ["string", "null"] },
+          "qtype": { "type": ["integer", "null"] },
+          "sni": { "type": ["string", "null"] },
+          "http_host": { "type": ["string", "null"] },
+          "unix_path": { "type": ["string", "null"] },
+          "bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "tree_owned": { "type": ["boolean", "null"] },
+          "action": { "enum": ["denied", "faked", "sunk", "allowed_local"] },
+          "declared": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "fake_ip_map": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "ip"],
+        "properties": {
+          "name": { "type": "string" },
+          "ip": { "type": "string" }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempts", "undeclared", "declared_used"],
+      "properties": {
+        "attempts": { "type": "integer", "minimum": 0 },
+        "undeclared": { "type": "array", "items": { "type": "string" } },
+        "declared_used": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "verdict": {
+      "enum": ["silent", "matches_declared", "undeclared_egress", "inconclusive"]
+    },
+    "limits": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

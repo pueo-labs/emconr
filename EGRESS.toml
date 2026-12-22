@@ -1,0 +1,18 @@
+version = 1
+
+[subject]
+name = "emconr"
+
+[defaults]
+duration = "30s"
+mode = "seccomp"
+
+[[scenario]]
+name = "version-silent"
+run = ["./target/debug/emconr", "--version"]
+expect = "silent"
+
+[[scenario]]
+name = "explain-silent"
+run = ["./target/debug/emconr", "explain", "schemas/examples/valid-receipt.json"]
+expect = "silent"
