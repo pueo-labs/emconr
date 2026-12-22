@@ -98,15 +98,19 @@ Statement v1 [62]:
   "subject": [
     { "name": "myapp", "digest": { "sha256": "3f9c..." } }
   ],
-  "predicateType": "https://github.com/blisspixel/emconr/blob/main/docs/receipt-format.md#v1",
+  "predicateType": "https://pueo.io/attestation/emconr-receipt/v1",
   "predicate": { "schema": "emconr.receipt/v1", "...": "..." }
 }
 ```
 
-SLSA provenance is carried in the same Statement layer [63], so existing tooling can store both side by side. emconr does
-not sign. A CI workflow can sign the Statement with its existing attestation
-setup, for example GitHub artifact attestations [64]. The predicate type URI
-is provisional until version 1.0.
+SLSA provenance is carried in the same Statement layer [63], so existing
+tooling can store both side by side. emconr does not sign. A CI workflow can
+sign the Statement with its existing attestation setup, for example GitHub
+artifact attestations [64]. The predicate type URI uses the project-controlled
+`pueo.io` domain rather than a repository hosting owner, and remains
+provisional until version 1.0. Upstream vetting into the
+`in-toto.io/attestation/` namespace [75] is planned once receipt v1
+stabilizes.
 
 ## Relation to SBOMs
 
