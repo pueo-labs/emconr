@@ -8,9 +8,11 @@ declare. Nothing leaves the machine. No root. One static binary.
 
 > **Status: early development (pre-release).** Core `seccomp` mode
 > (`doctor`, `run`, `check`, `explain`, `demo`), `EGRESS.toml` v1, receipt v1,
-> `--intoto` wrapping, DNS question capture, and default refusal of built-in
-> delegating resolver Unix sockets are implemented. Sink mode, soak mode, and
-> the MCP server remain planned. No release exists yet.
+> `--intoto` wrapping, DNS question capture, default refusal of built-in
+> delegating resolver Unix sockets, `loopback = "tree"`, CI marker stripping,
+> and the 15-row false-silent corpus are implemented. In-supervisor DNS
+> answering, sink mode, soak mode, and the MCP server remain planned. No
+> release exists yet.
 
 ```text
 $ emconr run -- ./myapp sync                       # planned

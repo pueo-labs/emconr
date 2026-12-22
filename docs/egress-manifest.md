@@ -15,7 +15,7 @@ version = 1
 name = "myapp"
 
 [defaults]
-loopback = "allow"     # allow | record | deny
+loopback = "tree"      # tree | allow | deny
 unix = "allow"         # allow | record | deny
 duration = "60s"
 mode = "seccomp"       # seccomp | sink | both
@@ -52,7 +52,8 @@ duration = "30s"
 | --- | --- | --- |
 | `version` | yes | Format version. Only `1` exists. Unknown versions are a usage error. |
 | `subject.name` | no | Display name for reports. |
-| `defaults.loopback` | no | Treatment of loopback destinations other than port 53. Default `allow`. Loopback port 53 is always treated as DNS egress, because local stubs forward upstream ([references](references.md) [14]). |
+| `defaults.loopback` | no | Treatment of loopback destinations other than port 53. Default `tree`: only listeners started by the subject tree are reachable [79]; outside-tree loopback connects are refused and recorded as `delegated_loopback` unless declared (which marks `process_coverage: "client_only"`). Also accepts `allow` or `deny`. Loopback port 53 is always treated as DNS egress ([references](references.md) [14]). |
+| `defaults.strip_ci_env` | no | Strip common CI marker variables (`CI`, `GITHUB_ACTIONS`, `CONTINUOUS_INTEGRATION`, etc.) before exec so CI-suppressed telemetry runs [80]. Default `true`; removed names are listed in `environment.names_removed` (never values). |
 | `defaults.unix` | no | Treatment of Unix socket connects. Default `allow` for general local sockets; always recorded. Known delegating resolver and forwarding sockets (`/run/systemd/resolve/io.systemd.Resolve`, `/run/nscd/socket`, `/run/avahi-daemon/socket`, including normalized `/var/run/...` aliases) are refused and recorded by default unless explicitly allowed by `allow[].unix_path` ([references](references.md) [76] [78]). |
 | `defaults.duration` | no | Per-scenario run time. Default `60s`. |
 | `defaults.mode` | no | `seccomp`, `sink`, or `both`. Default `seccomp`. |

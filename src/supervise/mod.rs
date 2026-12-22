@@ -5,10 +5,11 @@ pub mod pidfd;
 pub mod sockaddr;
 pub mod spawn;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use libc::{c_int, c_ulong, iovec, msghdr};
@@ -22,12 +23,29 @@ use crate::model::{
 use crate::sink::dns;
 
 use self::mem::{read_remote_mem, read_remote_struct};
-use self::pidfd::{dup_target_fd, fd_inode, read_comm, socket_peer_bytes, socket_type};
+use self::pidfd::{
+    bind_on_behalf, connect_on_behalf, dup_target_fd, fd_inode, listen_on_behalf, read_comm,
+    sendto_on_behalf, socket_local_bytes, socket_peer_bytes, socket_type,
+};
 use self::sockaddr::{ParsedSockAddr, parse_sockaddr};
 use self::spawn::spawn_under_seccomp;
 
 // Linux ioctl numbers from <linux/seccomp.h>.
 const SECCOMP_USER_NOTIF_FLAG_CONTINUE: u32 = 1;
+
+/// CI marker environment variables stripped by default so telemetry that
+/// disables itself under CI still fires during verification.
+pub const CI_ENV_MARKERS: &[&str] = &[
+    "CI",
+    "GITHUB_ACTIONS",
+    "CONTINUOUS_INTEGRATION",
+    "BUILDKITE",
+    "CIRCLECI",
+    "GITLAB_CI",
+    "TF_BUILD",
+    "TRAVIS",
+    "JENKINS_URL",
+];
 
 const fn ioc(dir: u32, ty: u8, nr: u32, size: usize) -> c_ulong {
     ((dir << 30) | ((size as u32) << 16) | ((ty as u32) << 8) | nr) as c_ulong
@@ -94,6 +112,10 @@ struct LoopState {
     next_seq: u64,
     events: Vec<Event>,
     udp_dns_peers: HashMap<(u64, u64), DstAddr>,
+    bound_sockets: HashMap<(u64, u64), (IpAddr, u16)>,
+    tree_loopback_tcp_ports: HashSet<(IpAddr, u16)>,
+    tree_loopback_udp_ports: HashSet<(IpAddr, u16)>,
+    approved_loopback_tcp_inodes: HashSet<(u64, u64)>,
     supervisor_faulted: bool,
 }
 
@@ -103,6 +125,27 @@ impl LoopState {
         self.next_seq += 1;
         ev.t_ms = self.started.elapsed().as_millis() as u64;
         self.events.push(ev);
+    }
+
+    fn is_tree_loopback(&self, ip: IpAddr, port: u16, stype: c_int) -> bool {
+        let norm = normalize_ip(ip);
+        if stype == libc::SOCK_DGRAM {
+            self.tree_loopback_udp_ports.contains(&(norm, port))
+        } else {
+            self.tree_loopback_tcp_ports.contains(&(norm, port))
+        }
+    }
+
+    fn is_approved_connected_tcp(&self, dup: &OwnedFd, inode: (u64, u64)) -> bool {
+        if self.approved_loopback_tcp_inodes.contains(&inode) {
+            return true;
+        }
+        if let Ok(local_raw) = socket_local_bytes(dup)
+            && let Some(ParsedSockAddr::Inet { ip, port }) = parse_sockaddr(&local_raw)
+        {
+            return self.is_tree_loopback(ip, port, libc::SOCK_STREAM);
+        }
+        false
     }
 }
 
@@ -151,14 +194,22 @@ fn notif_send(listener: &OwnedFd, resp: &SeccompNotifResp) -> io::Result<()> {
 
 fn build_child_env(
     overrides: &BTreeMap<String, String>,
+    strip_ci_env: bool,
 ) -> (Vec<(String, String)>, Vec<String>, Vec<String>) {
     let mut env_map: BTreeMap<String, String> = std::env::vars().collect();
+    let mut names_removed = Vec::new();
+    if strip_ci_env {
+        for &marker in CI_ENV_MARKERS {
+            if !overrides.contains_key(marker) && env_map.remove(marker).is_some() {
+                names_removed.push(marker.to_string());
+            }
+        }
+    }
     let names_set: Vec<String> = overrides.keys().cloned().collect();
     for (k, v) in overrides {
         env_map.insert(k.clone(), v.clone());
     }
-    let pairs = env_map.into_iter().collect();
-    (pairs, names_set, Vec::new())
+    (env_map.into_iter().collect(), names_set, names_removed)
 }
 
 /// Runs a command under emconr's seccomp user-notification supervisor.
@@ -170,7 +221,8 @@ pub fn run_command(cfg: &RunConfig) -> io::Result<RunOutput> {
         (true, true)
     };
 
-    let (env_pairs, names_set, names_removed) = build_child_env(&cfg.env_overrides);
+    let strip_ci = !cfg.keep_ci_env && cfg.manifest.defaults.strip_ci_env;
+    let (env_pairs, names_set, names_removed) = build_child_env(&cfg.env_overrides, strip_ci);
     let filter = build_filter();
     let spawned = spawn_under_seccomp(&cfg.argv, &env_pairs, &filter)?;
     run_with_spawned(
@@ -204,6 +256,10 @@ pub(crate) fn run_with_spawned(
         next_seq: 1,
         events: Vec::new(),
         udp_dns_peers: HashMap::new(),
+        bound_sockets: HashMap::new(),
+        tree_loopback_tcp_ports: HashSet::new(),
+        tree_loopback_udp_ports: HashSet::new(),
+        approved_loopback_tcp_inodes: HashSet::new(),
         supervisor_faulted: false,
     };
 
@@ -259,16 +315,30 @@ pub(crate) fn run_with_spawned(
         if (pfd.revents & libc::POLLIN) != 0 {
             match notif_recv(&listener) {
                 Ok(notif) => {
-                    let resp = handle_notification(&listener, &notif, cfg, &mut state);
-                    if let Err(e) = notif_send(&listener, &resp)
-                        && e.raw_os_error() != Some(libc::ENOENT)
-                    {
-                        state.supervisor_faulted = true;
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        handle_notification(&listener, &notif, cfg, &mut state)
+                    }));
+                    match outcome {
+                        Ok(resp) => {
+                            if let Err(e) = notif_send(&listener, &resp)
+                                && e.raw_os_error() != Some(libc::ENOENT)
+                            {
+                                state.supervisor_faulted = true;
+                            }
+                        }
+                        Err(_) => {
+                            // Fail closed on handler panic: never continue or yield silent.
+                            state.supervisor_faulted = true;
+                            let _ = notif_send(&listener, &resp_errno(notif.id, libc::EIO));
+                            // SAFETY: Terminate subject process group immediately after fault.
+                            unsafe {
+                                let _ = libc::kill(-child_pid, libc::SIGKILL);
+                            }
+                            break;
+                        }
                     }
                 }
-                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
-                    // Notification cancelled because target died.
-                }
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => {
                     state.supervisor_faulted = true;
@@ -308,12 +378,8 @@ pub(crate) fn run_with_spawned(
             "unknown".to_string()
         },
         sink: "not_requested".to_string(),
-        canary: if cfg.run_canary {
-            if canary_ok {
-                "observed".to_string()
-            } else {
-                "missed".to_string()
-            }
+        canary: if cfg.run_canary && !canary_ok {
+            "missed".to_string()
         } else {
             "observed".to_string()
         },
@@ -381,20 +447,22 @@ fn handle_notification(
     cfg: &RunConfig,
     state: &mut LoopState,
 ) -> SeccompNotifResp {
+    if cfg.inject_handler_panic {
+        panic!("injected supervisor handler panic");
+    }
+
     let nr = notif.data.nr as i64;
     let id = notif.id;
     let pid = notif.pid;
 
-    if nr == libc::SYS_bind
-        || nr == libc::SYS_listen
-        || nr == libc::SYS_recvfrom
-        || nr == libc::SYS_recvmsg
-    {
+    if nr == libc::SYS_recvfrom || nr == libc::SYS_recvmsg {
         return resp_continue(id);
     }
 
     let comm = read_comm(pid);
     match nr {
+        x if x == libc::SYS_bind => handle_bind(listener, notif, state),
+        x if x == libc::SYS_listen => handle_listen(listener, notif, &comm, state),
         x if x == libc::SYS_connect => handle_connect(listener, notif, &comm, cfg, state),
         x if x == libc::SYS_sendto => handle_sendto(listener, notif, &comm, cfg, state),
         x if x == libc::SYS_sendmsg => handle_sendmsg(listener, notif, &comm, cfg, state),
@@ -403,13 +471,13 @@ fn handle_notification(
     }
 }
 
-fn read_sockaddr_arg(
+fn read_sockaddr_raw(
     listener: &OwnedFd,
     pid: u32,
     id: u64,
     ptr: u64,
     len: u64,
-) -> Option<ParsedSockAddr> {
+) -> Option<(Vec<u8>, ParsedSockAddr)> {
     if ptr == 0 || len == 0 {
         return None;
     }
@@ -418,11 +486,145 @@ fn read_sockaddr_arg(
     if !notif_id_valid(listener, id) {
         return None;
     }
-    parse_sockaddr(&bytes)
+    let parsed = parse_sockaddr(&bytes)?;
+    Some((bytes, parsed))
 }
 
 fn unix_socket_explicitly_allowed(path: &str, manifest: &Manifest) -> bool {
     manifest.allow.iter().any(|r| r.matches_unix(path))
+}
+
+fn loopback_explicitly_allowed(ip: IpAddr, port: u16, proto: &str, manifest: &Manifest) -> bool {
+    manifest.allow.iter().any(|r| {
+        r.matches_loopback_port(port, Some(proto))
+            || (r.matches_ip(ip) && r.matches_port_and_proto(Some(port), Some(proto)))
+    })
+}
+
+fn fail_closed_fd(listener: &OwnedFd, id: u64, state: &mut LoopState) -> SeccompNotifResp {
+    if !notif_id_valid(listener, id) {
+        return resp_errno(id, libc::ENOENT);
+    }
+    state.supervisor_faulted = true;
+    resp_errno(id, libc::EIO)
+}
+
+fn handle_bind(
+    listener: &OwnedFd,
+    notif: &SeccompNotif,
+    state: &mut LoopState,
+) -> SeccompNotifResp {
+    let id = notif.id;
+    let pid = notif.pid;
+    let fd = notif.data.args[0] as c_int;
+    let addr_ptr = notif.data.args[1];
+    let addr_len = notif.data.args[2];
+
+    let Some((raw, parsed)) = read_sockaddr_raw(listener, pid, id, addr_ptr, addr_len) else {
+        return resp_errno(id, libc::EINVAL);
+    };
+    if !matches!(parsed, ParsedSockAddr::Inet { .. }) {
+        return resp_continue(id);
+    }
+
+    let dup = match dup_target_fd(pid, fd) {
+        Ok(d) => d,
+        Err(_) => return fail_closed_fd(listener, id, state),
+    };
+    let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+        return fail_closed_fd(listener, id, state);
+    };
+    if let Err(e) = bind_on_behalf(&dup, &raw) {
+        return resp_errno(id, e.raw_os_error().unwrap_or(libc::EINVAL));
+    }
+    if let Ok(local_raw) = socket_local_bytes(&dup)
+        && let Some(ParsedSockAddr::Inet { ip, port }) = parse_sockaddr(&local_raw)
+    {
+        let norm_ip = normalize_ip(ip);
+        state.bound_sockets.insert(inode, (norm_ip, port));
+        if stype == libc::SOCK_DGRAM && is_loopback_ip(norm_ip) && port != 53 {
+            state.tree_loopback_udp_ports.insert((norm_ip, port));
+        }
+    }
+    resp_ok(id, 0)
+}
+
+fn handle_listen(
+    listener: &OwnedFd,
+    notif: &SeccompNotif,
+    comm: &str,
+    state: &mut LoopState,
+) -> SeccompNotifResp {
+    let id = notif.id;
+    let pid = notif.pid;
+    let fd = notif.data.args[0] as c_int;
+    let backlog = notif.data.args[1] as c_int;
+
+    let dup = match dup_target_fd(pid, fd) {
+        Ok(d) => d,
+        Err(_) => return fail_closed_fd(listener, id, state),
+    };
+    let (Ok(stype), Ok(inode), Ok(local_raw)) =
+        (socket_type(&dup), fd_inode(&dup), socket_local_bytes(&dup))
+    else {
+        return fail_closed_fd(listener, id, state);
+    };
+    let Some(parsed) = parse_sockaddr(&local_raw) else {
+        return fail_closed_fd(listener, id, state);
+    };
+
+    match parsed {
+        ParsedSockAddr::Unix { .. } => resp_continue(id),
+        ParsedSockAddr::Inet { ip, port } => {
+            let norm_ip = normalize_ip(ip);
+            if is_loopback_ip(norm_ip) {
+                if let Err(e) = listen_on_behalf(&dup, backlog) {
+                    return resp_errno(id, e.raw_os_error().unwrap_or(libc::EINVAL));
+                }
+                let final_port = if port == 0 {
+                    socket_local_bytes(&dup)
+                        .ok()
+                        .and_then(|b| parse_sockaddr(&b))
+                        .and_then(|p| match p {
+                            ParsedSockAddr::Inet { port, .. } => Some(port),
+                            _ => None,
+                        })
+                        .unwrap_or(0)
+                } else {
+                    port
+                };
+                state.bound_sockets.insert(inode, (norm_ip, final_port));
+                state.tree_loopback_tcp_ports.insert((norm_ip, final_port));
+                resp_ok(id, 0)
+            } else {
+                state.push_event(Event {
+                    seq: 0,
+                    t_ms: 0,
+                    pid,
+                    comm: comm.to_string(),
+                    syscall: "listen".to_string(),
+                    kind: EventKind::NonLoopbackListen,
+                    family: family_name(norm_ip),
+                    proto: Some(proto_name(stype).to_string()),
+                    dst: Some(DstAddr {
+                        ip: norm_ip.to_string(),
+                        port,
+                    }),
+                    dns_name: None,
+                    qtype: None,
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: None,
+                    tree_owned: Some(true),
+                    action: EventAction::Denied,
+                    declared: None,
+                });
+                resp_errno(id, libc::EACCES)
+            }
+        }
+        _ => resp_errno(id, libc::EACCES),
+    }
 }
 
 fn handle_unix_dest(
@@ -460,10 +662,11 @@ fn handle_unix_dest(
             },
             declared: None,
         });
-        if allowed {
-            return resp_continue(id);
-        }
-        return resp_errno(id, libc::ECONNREFUSED);
+        return if allowed {
+            resp_continue(id)
+        } else {
+            resp_errno(id, libc::ECONNREFUSED)
+        };
     }
 
     if cfg.manifest.defaults.unix == UnixPolicy::Deny
@@ -528,7 +731,11 @@ fn handle_connect(
     let addr_ptr = notif.data.args[1];
     let addr_len = notif.data.args[2];
 
-    let Some(parsed) = read_sockaddr_arg(listener, pid, id, addr_ptr, addr_len) else {
+    if cfg.inject_unknown_fd_fault {
+        return fail_closed_fd(listener, id, state);
+    }
+
+    let Some((raw_addr, parsed)) = read_sockaddr_raw(listener, pid, id, addr_ptr, addr_len) else {
         return resp_errno(id, libc::EINVAL);
     };
 
@@ -540,18 +747,12 @@ fn handle_connect(
         ParsedSockAddr::Other { .. } => resp_errno(id, libc::ECONNREFUSED),
         ParsedSockAddr::Inet { ip, port } => {
             let norm_ip = normalize_ip(ip);
-            let sock_info = dup_target_fd(pid, fd)
-                .ok()
-                .and_then(|d| Some((socket_type(&d).ok()?, fd_inode(&d).ok()?)));
-            let (stype, inode) = match sock_info {
-                Some(pair) => pair,
-                None => {
-                    if !notif_id_valid(listener, id) {
-                        return resp_errno(id, libc::ENOENT);
-                    }
-                    state.supervisor_faulted = true;
-                    return resp_errno(id, libc::EIO);
-                }
+            let dup = match dup_target_fd(pid, fd) {
+                Ok(d) => d,
+                Err(_) => return fail_closed_fd(listener, id, state),
+            };
+            let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+                return fail_closed_fd(listener, id, state);
             };
             let proto = proto_name(stype);
             let family = family_name(norm_ip);
@@ -591,56 +792,10 @@ fn handle_connect(
             }
 
             if is_loopback_ip(norm_ip) && port != 53 {
-                if cfg.manifest.defaults.loopback == LoopbackPolicy::Deny {
-                    state.push_event(Event {
-                        seq: 0,
-                        t_ms: 0,
-                        pid,
-                        comm: comm.to_string(),
-                        syscall: "connect".to_string(),
-                        kind: EventKind::DelegatedLoopback,
-                        family,
-                        proto: Some(proto.to_string()),
-                        dst: Some(DstAddr {
-                            ip: norm_ip.to_string(),
-                            port,
-                        }),
-                        dns_name: None,
-                        qtype: None,
-                        sni: None,
-                        http_host: None,
-                        unix_path: None,
-                        bytes: None,
-                        tree_owned: Some(false),
-                        action: EventAction::Denied,
-                        declared: None,
-                    });
-                    return resp_errno(id, libc::ECONNREFUSED);
-                }
-                state.push_event(Event {
-                    seq: 0,
-                    t_ms: 0,
-                    pid,
-                    comm: comm.to_string(),
-                    syscall: "connect".to_string(),
-                    kind: EventKind::LocalLoopback,
-                    family,
-                    proto: Some(proto.to_string()),
-                    dst: Some(DstAddr {
-                        ip: norm_ip.to_string(),
-                        port,
-                    }),
-                    dns_name: None,
-                    qtype: None,
-                    sni: None,
-                    http_host: None,
-                    unix_path: None,
-                    bytes: None,
-                    tree_owned: None,
-                    action: EventAction::AllowedLocal,
-                    declared: None,
-                });
-                return resp_continue(id);
+                return handle_loopback_connect(
+                    id, pid, comm, &dup, inode, &raw_addr, norm_ip, port, stype, proto, family,
+                    cfg, state,
+                );
             }
 
             state.push_event(Event {
@@ -671,6 +826,172 @@ fn handle_connect(
     }
 }
 
+fn connect_loopback_tracked(
+    id: u64,
+    dup: &OwnedFd,
+    inode: (u64, u64),
+    raw_addr: &[u8],
+    stype: c_int,
+    state: &mut LoopState,
+) -> SeccompNotifResp {
+    if stype == libc::SOCK_STREAM {
+        state.approved_loopback_tcp_inodes.insert(inode);
+    }
+    match connect_on_behalf(dup, raw_addr) {
+        Ok(()) => resp_ok(id, 0),
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(libc::ECONNREFUSED);
+            if stype == libc::SOCK_STREAM
+                && code != libc::EINPROGRESS
+                && code != libc::EALREADY
+                && code != libc::EISCONN
+            {
+                state.approved_loopback_tcp_inodes.remove(&inode);
+            }
+            resp_errno(id, code)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_loopback_connect(
+    id: u64,
+    pid: u32,
+    comm: &str,
+    dup: &OwnedFd,
+    inode: (u64, u64),
+    raw_addr: &[u8],
+    norm_ip: IpAddr,
+    port: u16,
+    stype: c_int,
+    proto: &str,
+    family: String,
+    cfg: &RunConfig,
+    state: &mut LoopState,
+) -> SeccompNotifResp {
+    let dst = Some(DstAddr {
+        ip: norm_ip.to_string(),
+        port,
+    });
+    match cfg.manifest.defaults.loopback {
+        LoopbackPolicy::Deny => {
+            state.push_event(Event {
+                seq: 0,
+                t_ms: 0,
+                pid,
+                comm: comm.to_string(),
+                syscall: "connect".to_string(),
+                kind: EventKind::DelegatedLoopback,
+                family,
+                proto: Some(proto.to_string()),
+                dst,
+                dns_name: None,
+                qtype: None,
+                sni: None,
+                http_host: None,
+                unix_path: None,
+                bytes: None,
+                tree_owned: Some(false),
+                action: EventAction::Denied,
+                declared: None,
+            });
+            resp_errno(id, libc::ECONNREFUSED)
+        }
+        LoopbackPolicy::Allow => {
+            state.push_event(Event {
+                seq: 0,
+                t_ms: 0,
+                pid,
+                comm: comm.to_string(),
+                syscall: "connect".to_string(),
+                kind: EventKind::LocalLoopback,
+                family,
+                proto: Some(proto.to_string()),
+                dst,
+                dns_name: None,
+                qtype: None,
+                sni: None,
+                http_host: None,
+                unix_path: None,
+                bytes: None,
+                tree_owned: None,
+                action: EventAction::AllowedLocal,
+                declared: None,
+            });
+            connect_loopback_tracked(id, dup, inode, raw_addr, stype, state)
+        }
+        LoopbackPolicy::Tree => {
+            if state.is_tree_loopback(norm_ip, port, stype) {
+                state.push_event(Event {
+                    seq: 0,
+                    t_ms: 0,
+                    pid,
+                    comm: comm.to_string(),
+                    syscall: "connect".to_string(),
+                    kind: EventKind::LocalLoopback,
+                    family,
+                    proto: Some(proto.to_string()),
+                    dst,
+                    dns_name: None,
+                    qtype: None,
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: None,
+                    tree_owned: Some(true),
+                    action: EventAction::AllowedLocal,
+                    declared: None,
+                });
+                connect_loopback_tracked(id, dup, inode, raw_addr, stype, state)
+            } else if loopback_explicitly_allowed(norm_ip, port, proto, &cfg.manifest) {
+                state.push_event(Event {
+                    seq: 0,
+                    t_ms: 0,
+                    pid,
+                    comm: comm.to_string(),
+                    syscall: "connect".to_string(),
+                    kind: EventKind::DelegatedLoopback,
+                    family,
+                    proto: Some(proto.to_string()),
+                    dst,
+                    dns_name: None,
+                    qtype: None,
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: None,
+                    tree_owned: Some(false),
+                    action: EventAction::AllowedLocal,
+                    declared: None,
+                });
+                connect_loopback_tracked(id, dup, inode, raw_addr, stype, state)
+            } else {
+                state.push_event(Event {
+                    seq: 0,
+                    t_ms: 0,
+                    pid,
+                    comm: comm.to_string(),
+                    syscall: "connect".to_string(),
+                    kind: EventKind::DelegatedLoopback,
+                    family,
+                    proto: Some(proto.to_string()),
+                    dst,
+                    dns_name: None,
+                    qtype: None,
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: None,
+                    tree_owned: Some(false),
+                    action: EventAction::Denied,
+                    declared: None,
+                });
+                resp_errno(id, libc::ECONNREFUSED)
+            }
+        }
+    }
+}
+
 fn handle_sendto(
     listener: &OwnedFd,
     notif: &SeccompNotif,
@@ -683,41 +1004,40 @@ fn handle_sendto(
     let fd = notif.data.args[0] as c_int;
     let buf_ptr = notif.data.args[1];
     let len = notif.data.args[2];
+    let flags = notif.data.args[3] as c_int;
     let dest_ptr = notif.data.args[4];
     let addr_len = notif.data.args[5];
 
-    let dest = if dest_ptr != 0 && addr_len != 0 {
-        read_sockaddr_arg(listener, pid, id, dest_ptr, addr_len)
+    if cfg.inject_unknown_fd_fault {
+        return fail_closed_fd(listener, id, state);
+    }
+
+    let dest_pair = if dest_ptr != 0 && addr_len != 0 {
+        read_sockaddr_raw(listener, pid, id, dest_ptr, addr_len)
     } else {
         None
     };
 
-    let sock_info = dup_target_fd(pid, fd).ok().and_then(|d| {
-        let stype = socket_type(&d).ok()?;
-        let inode = fd_inode(&d).ok()?;
-        let peer = if dest.is_none() {
-            socket_peer_bytes(&d).ok().and_then(|b| parse_sockaddr(&b))
-        } else {
-            None
-        };
-        Some((stype, inode, peer))
-    });
-
-    let (stype, inode, peer_opt) = match sock_info {
-        Some(v) => v,
-        None => {
-            if !notif_id_valid(listener, id) {
-                return resp_errno(id, libc::ENOENT);
-            }
-            return resp_continue(id);
-        }
+    let dup = match dup_target_fd(pid, fd) {
+        Ok(d) => d,
+        Err(_) => return fail_closed_fd(listener, id, state),
+    };
+    let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+        return fail_closed_fd(listener, id, state);
+    };
+    let peer_opt = if dest_pair.is_none() {
+        socket_peer_bytes(&dup)
+            .ok()
+            .and_then(|b| parse_sockaddr(&b))
+    } else {
+        None
     };
 
-    if let Some(ParsedSockAddr::Unix { path, .. }) = dest.as_ref() {
+    if let Some((_, ParsedSockAddr::Unix { path, .. })) = dest_pair.as_ref() {
         return handle_unix_dest(id, pid, comm, "sendto", path, cfg, state);
     }
 
-    let dns_target = match dest.as_ref() {
+    let dns_target = match dest_pair.as_ref().map(|p| &p.1) {
         Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 => Some(DstAddr {
             ip: normalize_ip(*ip).to_string(),
             port: 53,
@@ -752,15 +1072,91 @@ fn handle_sendto(
         return resp_errno(id, libc::ECONNREFUSED);
     }
 
-    let effective_inet = match dest.or(peer_opt) {
-        Some(ParsedSockAddr::Inet { ip, port }) => Some((normalize_ip(ip), port)),
+    let effective_inet = match dest_pair.as_ref().map(|p| &p.1).or(peer_opt.as_ref()) {
+        Some(ParsedSockAddr::Inet { ip, port }) => Some((normalize_ip(*ip), *port)),
         _ => None,
     };
 
     if let Some((ip, port)) = effective_inet {
         if is_loopback_ip(ip) && port != 53 {
-            return resp_continue(id);
+            let proto = proto_name(stype);
+            let connected_ok = dest_pair.is_none()
+                && stype == libc::SOCK_STREAM
+                && state.is_approved_connected_tcp(&dup, inode);
+            let allowed = cfg.manifest.defaults.loopback == LoopbackPolicy::Allow
+                || (cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
+                    && (connected_ok
+                        || state.is_tree_loopback(ip, port, stype)
+                        || loopback_explicitly_allowed(ip, port, proto, &cfg.manifest)));
+            if allowed {
+                let raw_dest = dest_pair.as_ref().map(|p| p.0.as_slice());
+                let payload = if len > 0 {
+                    match read_remote_mem(pid, buf_ptr, len as usize) {
+                        Ok(b) => b,
+                        Err(_) => return fail_closed_fd(listener, id, state),
+                    }
+                } else {
+                    Vec::new()
+                };
+                if cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
+                    && !connected_ok
+                    && !state.is_tree_loopback(ip, port, stype)
+                {
+                    state.push_event(Event {
+                        seq: 0,
+                        t_ms: 0,
+                        pid,
+                        comm: comm.to_string(),
+                        syscall: "sendto".to_string(),
+                        kind: EventKind::DelegatedLoopback,
+                        family: family_name(ip),
+                        proto: Some(proto.to_string()),
+                        dst: Some(DstAddr {
+                            ip: ip.to_string(),
+                            port,
+                        }),
+                        dns_name: None,
+                        qtype: None,
+                        sni: None,
+                        http_host: None,
+                        unix_path: None,
+                        bytes: Some(len),
+                        tree_owned: Some(false),
+                        action: EventAction::AllowedLocal,
+                        declared: None,
+                    });
+                }
+                return match sendto_on_behalf(&dup, &payload, flags, raw_dest) {
+                    Ok(n) => resp_ok(id, n as i64),
+                    Err(e) => resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO)),
+                };
+            }
+            state.push_event(Event {
+                seq: 0,
+                t_ms: 0,
+                pid,
+                comm: comm.to_string(),
+                syscall: "sendto".to_string(),
+                kind: EventKind::DelegatedLoopback,
+                family: family_name(ip),
+                proto: Some(proto.to_string()),
+                dst: Some(DstAddr {
+                    ip: ip.to_string(),
+                    port,
+                }),
+                dns_name: None,
+                qtype: None,
+                sni: None,
+                http_host: None,
+                unix_path: None,
+                bytes: Some(len),
+                tree_owned: Some(false),
+                action: EventAction::Denied,
+                declared: None,
+            });
+            return resp_errno(id, libc::ECONNREFUSED);
         }
+
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
@@ -788,10 +1184,11 @@ fn handle_sendto(
             },
             declared: None,
         });
-        if stype == libc::SOCK_DGRAM {
-            return resp_ok(id, len as i64);
-        }
-        return resp_errno(id, libc::ECONNREFUSED);
+        return if stype == libc::SOCK_DGRAM {
+            resp_ok(id, len as i64)
+        } else {
+            resp_errno(id, libc::ECONNREFUSED)
+        };
     }
 
     resp_continue(id)
@@ -809,7 +1206,7 @@ fn handle_sendmsg(
     let fd = notif.data.args[0] as c_int;
     let msg_ptr = notif.data.args[1];
     let Ok(hdr) = read_remote_struct::<msghdr>(pid, msg_ptr) else {
-        return resp_continue(id);
+        return fail_closed_fd(listener, id, state);
     };
     process_one_msghdr(listener, id, pid, fd, &hdr, comm, "sendmsg", cfg, state)
 }
@@ -834,7 +1231,7 @@ fn handle_sendmmsg(
     for i in 0..vlen {
         let Ok(entry) = read_remote_struct::<libc::mmsghdr>(pid, vec_ptr + (i as u64) * mmsg_size)
         else {
-            break;
+            return fail_closed_fd(listener, id, state);
         };
         let r = process_one_msghdr(
             listener,
@@ -866,8 +1263,8 @@ fn process_one_msghdr(
     cfg: &RunConfig,
     state: &mut LoopState,
 ) -> SeccompNotifResp {
-    let dest = if !hdr.msg_name.is_null() && hdr.msg_namelen > 0 {
-        read_sockaddr_arg(
+    let dest_pair = if !hdr.msg_name.is_null() && hdr.msg_namelen > 0 {
+        read_sockaddr_raw(
             listener,
             pid,
             id,
@@ -878,27 +1275,28 @@ fn process_one_msghdr(
         None
     };
 
-    if let Some(ParsedSockAddr::Unix { path, .. }) = dest.as_ref() {
+    if let Some((_, ParsedSockAddr::Unix { path, .. })) = dest_pair.as_ref() {
         return handle_unix_dest(id, pid, comm, syscall, path, cfg, state);
     }
 
-    let sock_info = dup_target_fd(pid, fd).ok().and_then(|d| {
-        let stype = socket_type(&d).ok()?;
-        let inode = fd_inode(&d).ok()?;
-        let peer = if dest.is_none() {
-            socket_peer_bytes(&d).ok().and_then(|b| parse_sockaddr(&b))
-        } else {
-            None
-        };
-        Some((stype, inode, peer))
-    });
-    let Some((stype, inode, peer_opt)) = sock_info else {
-        return resp_continue(id);
+    let dup = match dup_target_fd(pid, fd) {
+        Ok(d) => d,
+        Err(_) => return fail_closed_fd(listener, id, state),
+    };
+    let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+        return fail_closed_fd(listener, id, state);
+    };
+    let peer_opt = if dest_pair.is_none() {
+        socket_peer_bytes(&dup)
+            .ok()
+            .and_then(|b| parse_sockaddr(&b))
+    } else {
+        None
     };
 
     let (payload, total_len) = read_iovec_bytes(pid, hdr);
 
-    let dns_target = match dest.as_ref() {
+    let dns_target = match dest_pair.as_ref().map(|p| &p.1) {
         Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 => Some(DstAddr {
             ip: normalize_ip(*ip).to_string(),
             port: 53,
@@ -932,15 +1330,79 @@ fn process_one_msghdr(
         return resp_errno(id, libc::ECONNREFUSED);
     }
 
-    let effective_inet = match dest.or(peer_opt) {
-        Some(ParsedSockAddr::Inet { ip, port }) => Some((normalize_ip(ip), port)),
+    let effective_inet = match dest_pair.as_ref().map(|p| &p.1).or(peer_opt.as_ref()) {
+        Some(ParsedSockAddr::Inet { ip, port }) => Some((normalize_ip(*ip), *port)),
         _ => None,
     };
 
     if let Some((ip, port)) = effective_inet {
         if is_loopback_ip(ip) && port != 53 {
-            return resp_continue(id);
+            let proto = proto_name(stype);
+            let connected_ok = dest_pair.is_none()
+                && stype == libc::SOCK_STREAM
+                && state.is_approved_connected_tcp(&dup, inode);
+            let allowed = cfg.manifest.defaults.loopback == LoopbackPolicy::Allow
+                || (cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
+                    && (connected_ok
+                        || state.is_tree_loopback(ip, port, stype)
+                        || loopback_explicitly_allowed(ip, port, proto, &cfg.manifest)));
+            if allowed {
+                if cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
+                    && !connected_ok
+                    && !state.is_tree_loopback(ip, port, stype)
+                {
+                    state.push_event(Event {
+                        seq: 0,
+                        t_ms: 0,
+                        pid,
+                        comm: comm.to_string(),
+                        syscall: syscall.to_string(),
+                        kind: EventKind::DelegatedLoopback,
+                        family: family_name(ip),
+                        proto: Some(proto.to_string()),
+                        dst: Some(DstAddr {
+                            ip: ip.to_string(),
+                            port,
+                        }),
+                        dns_name: None,
+                        qtype: None,
+                        sni: None,
+                        http_host: None,
+                        unix_path: None,
+                        bytes: Some(total_len as u64),
+                        tree_owned: Some(false),
+                        action: EventAction::AllowedLocal,
+                        declared: None,
+                    });
+                }
+                return resp_continue(id);
+            }
+            state.push_event(Event {
+                seq: 0,
+                t_ms: 0,
+                pid,
+                comm: comm.to_string(),
+                syscall: syscall.to_string(),
+                kind: EventKind::DelegatedLoopback,
+                family: family_name(ip),
+                proto: Some(proto.to_string()),
+                dst: Some(DstAddr {
+                    ip: ip.to_string(),
+                    port,
+                }),
+                dns_name: None,
+                qtype: None,
+                sni: None,
+                http_host: None,
+                unix_path: None,
+                bytes: Some(total_len as u64),
+                tree_owned: Some(false),
+                action: EventAction::Denied,
+                declared: None,
+            });
+            return resp_errno(id, libc::ECONNREFUSED);
         }
+
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
@@ -968,10 +1430,11 @@ fn process_one_msghdr(
             },
             declared: None,
         });
-        if stype == libc::SOCK_DGRAM {
-            return resp_ok(id, total_len as i64);
-        }
-        return resp_errno(id, libc::ECONNREFUSED);
+        return if stype == libc::SOCK_DGRAM {
+            resp_ok(id, total_len as i64)
+        } else {
+            resp_errno(id, libc::ECONNREFUSED)
+        };
     }
 
     resp_continue(id)

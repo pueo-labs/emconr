@@ -56,3 +56,16 @@ saying so. Bracketed numbers point to [references.md](references.md).
     resolver sockets are listed in the receipt's `limits`. D-Bus
     `org.freedesktop.resolve1` remains a documented limit pending a separate
     decision.
+18. **Tree-owned loopback default, CI marker stripping, and fail-closed
+    supervisor.** Default `defaults.loopback` is `"tree"`, matching Debian
+    Policy 4.9 [79]: `bind` and `listen` execute on the subject's behalf via
+    `pidfd_getfd`, loopback connects are allowed only to listeners started by
+    the subject tree (executed on behalf without `CONTINUE`), outside-tree
+    loopback connects are refused and recorded as `delegated_loopback` (or
+    marked `process_coverage: "client_only"` if explicitly declared), and
+    non-loopback `listen` calls are refused with `EACCES` and recorded as
+    `non_loopback_listen`. Common CI markers (`CI`, `GITHUB_ACTIONS`, etc.) are
+    stripped by default because some telemetry disables itself under CI [80];
+    only removed names are recorded. Descriptor faults and handler panics fail
+    closed to `inconclusive` (exit 2) rather than continuing like Subtrace safe
+    mode [81], with verdict evaluation kept pure [82].
