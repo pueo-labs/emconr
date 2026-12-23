@@ -292,3 +292,34 @@ pub fn format_diff_markdown(diff: &ReceiptDiff) -> String {
     ));
     out
 }
+
+pub fn format_check_markdown(receipts: &[Receipt]) -> String {
+    let mut out = String::new();
+    out.push_str("### emconr check summary\n\n");
+    out.push_str("| Scenario | Verdict | Workflow | Process | Attempts | Undeclared |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- |\n");
+    for r in receipts {
+        let scenario = r.run.scenario.as_deref().unwrap_or("-");
+        let process = match r.process_coverage {
+            crate::model::ProcessCoverage::FullTree => "full_tree",
+            crate::model::ProcessCoverage::ClientOnly => "client_only",
+        };
+        let undeclared = if r.summary.undeclared.is_empty() {
+            "none".to_string()
+        } else {
+            r.summary
+                .undeclared
+                .iter()
+                .map(|u| format!("`{u}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        out.push_str(&format!(
+            "| `{scenario}` | `{}` | `{}` | `{process}` | {} | {undeclared} |\n",
+            r.verdict.as_str(),
+            r.workflow.status.as_str(),
+            r.summary.attempts,
+        ));
+    }
+    out
+}

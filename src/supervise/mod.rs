@@ -1768,7 +1768,15 @@ fn process_one_msghdr(
                         declared: None,
                     });
                 }
-                return resp_continue(id);
+                // Preserve CONTINUE only when ancillary control data is attached
+                // to an already-approved local loopback socket.
+                if hdr.msg_controllen > 0 {
+                    return resp_continue(id);
+                }
+                let raw_dest = dest_pair.as_ref().map(|p| p.0.as_slice());
+                return send_loopback_msghdr_on_behalf(
+                    listener, id, pid, &dup, hdr, flags, stype, raw_dest, state,
+                );
             }
             state.push_event(Event {
                 seq: 0,
@@ -2126,6 +2134,17 @@ fn finish_recvmsg_reply(
         let full_len = (orig_peer_raw.len() as u32).to_ne_bytes();
         let _ = write_remote_mem(pid, msg_ptr + namelen_off, &full_len);
     }
+    // Clear msg_controllen and msg_flags because recv_on_behalf reads no ancillary data.
+    let controllen_off = std::mem::offset_of!(msghdr, msg_controllen) as u64;
+    let flags_off = std::mem::offset_of!(msghdr, msg_flags) as u64;
+    // SAFETY: zeroed msghdr is inspected only via size_of_val to match the target
+    // ABI widths of msg_controllen (usize on glibc, socklen_t on musl) and msg_flags.
+    let zero_hdr: msghdr = unsafe { std::mem::zeroed() };
+    let zero_bytes = [0u8; 8];
+    let clen_size = std::mem::size_of_val(&zero_hdr.msg_controllen);
+    let flags_size = std::mem::size_of_val(&zero_hdr.msg_flags);
+    let _ = write_remote_mem(pid, msg_ptr + controllen_off, &zero_bytes[..clen_size]);
+    let _ = write_remote_mem(pid, msg_ptr + flags_off, &zero_bytes[..flags_size]);
     resp_ok(id, data.len() as i64)
 }
 
@@ -2139,9 +2158,84 @@ fn poll_readable(fd: &OwnedFd, timeout_ms: c_int) -> bool {
     unsafe { libc::poll(&mut pfd, 1, timeout_ms) > 0 && (pfd.revents & libc::POLLIN) != 0 }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn send_loopback_msghdr_on_behalf(
+    listener: &OwnedFd,
+    id: u64,
+    pid: u32,
+    dup: &OwnedFd,
+    hdr: &msghdr,
+    flags: c_int,
+    stype: c_int,
+    raw_dest: Option<&[u8]>,
+    state: &mut LoopState,
+) -> SeccompNotifResp {
+    let iovs = read_iovec_descriptors(pid, hdr);
+    if iovs.is_empty() {
+        return match sendto_on_behalf(dup, &[], flags, raw_dest) {
+            Ok(n) => resp_ok(id, n as i64),
+            Err(e) => resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO)),
+        };
+    }
+
+    // Datagrams must be delivered in one sendto so message boundaries stay intact.
+    if stype == libc::SOCK_DGRAM {
+        let mut combined = Vec::new();
+        for (base, len) in iovs {
+            if combined.len().saturating_add(len) > self::mem::MAX_REMOTE_READ {
+                return resp_errno(id, libc::EMSGSIZE);
+            }
+            let chunk = match read_remote_mem(pid, base, len) {
+                Ok(b) => b,
+                Err(_) => return fail_closed_fd(listener, id, state),
+            };
+            combined.extend_from_slice(&chunk);
+        }
+        return match sendto_on_behalf(dup, &combined, flags, raw_dest) {
+            Ok(n) => resp_ok(id, n as i64),
+            Err(e) => resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO)),
+        };
+    }
+
+    // Stream sockets: copy and write in MAX_REMOTE_READ chunks without CONTINUE.
+    let mut sent_total = 0usize;
+    'outer: for (base, len) in iovs {
+        let mut off = 0usize;
+        while off < len {
+            let chunk_len = (len - off).min(self::mem::MAX_REMOTE_READ);
+            let Some(chunk_addr) = base.checked_add(off as u64) else {
+                return resp_errno(id, libc::EFAULT);
+            };
+            let chunk = match read_remote_mem(pid, chunk_addr, chunk_len) {
+                Ok(b) => b,
+                Err(_) => return fail_closed_fd(listener, id, state),
+            };
+            match sendto_on_behalf(dup, &chunk, flags, raw_dest) {
+                Ok(n) => {
+                    let wrote = n as usize;
+                    sent_total += wrote;
+                    off += wrote;
+                    if wrote < chunk_len {
+                        break 'outer;
+                    }
+                }
+                Err(e) => {
+                    if sent_total > 0 {
+                        break 'outer;
+                    }
+                    return resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO));
+                }
+            }
+        }
+    }
+    resp_ok(id, sent_total as i64)
+}
+
 fn read_iovec_descriptors(pid: u32, hdr: &msghdr) -> Vec<(u64, usize)> {
     let mut out = Vec::new();
-    let count = hdr.msg_iovlen.min(16);
+    // On glibc msg_iovlen is usize; on musl it is c_int (signed).
+    #[allow(clippy::useless_conversion)]
+    let count = usize::try_from(hdr.msg_iovlen).unwrap_or(0).min(16);
     if hdr.msg_iov.is_null() || count == 0 {
         return out;
     }
@@ -2161,7 +2255,9 @@ fn read_iovec_descriptors(pid: u32, hdr: &msghdr) -> Vec<(u64, usize)> {
 fn read_iovec_bytes(pid: u32, hdr: &msghdr) -> (Vec<u8>, usize) {
     let mut out = Vec::new();
     let mut total = 0usize;
-    let count = hdr.msg_iovlen.min(16);
+    // On glibc msg_iovlen is usize; on musl it is c_int (signed).
+    #[allow(clippy::useless_conversion)]
+    let count = usize::try_from(hdr.msg_iovlen).unwrap_or(0).min(16);
     if hdr.msg_iov.is_null() || count == 0 {
         return (out, 0);
     }

@@ -39,8 +39,17 @@ pub const NATIVE_AUDIT_ARCH: u32 = AUDIT_ARCH_AARCH64;
 
 #[derive(Clone, Copy)]
 enum PendingJump {
-    Jeq { idx: usize, k: u32, target: usize },
-    Jge { idx: usize, k: u32, target: usize },
+    Jeq {
+        idx: usize,
+        k: u32,
+        target: usize,
+    },
+    #[cfg(target_arch = "x86_64")]
+    Jge {
+        idx: usize,
+        k: u32,
+        target: usize,
+    },
 }
 
 struct BpfBuilder {
@@ -88,6 +97,7 @@ impl BpfBuilder {
         self.jumps.push(PendingJump::Jeq { idx, k, target });
     }
 
+    #[cfg(target_arch = "x86_64")]
     fn jge_to(&mut self, k: u32, target: usize) {
         let idx = self.insns.len();
         self.insns.push(sock_filter {
@@ -103,6 +113,7 @@ impl BpfBuilder {
         for jump in self.jumps {
             let (idx, k, target, is_jeq) = match jump {
                 PendingJump::Jeq { idx, k, target } => (idx, k, target, true),
+                #[cfg(target_arch = "x86_64")]
                 PendingJump::Jge { idx, k, target } => (idx, k, target, false),
             };
             let target_pos = self.labels[target].expect("unbound BPF label");
@@ -126,6 +137,7 @@ impl BpfBuilder {
 /// Builds the seccomp classic BPF program for the target architecture.
 pub fn build_filter() -> Vec<sock_filter> {
     let mut b = BpfBuilder::new();
+    #[cfg(target_arch = "x86_64")]
     let kill = b.new_label();
     let arch_ok = b.new_label();
     let enosys = b.new_label();
@@ -178,8 +190,11 @@ pub fn build_filter() -> Vec<sock_filter> {
     b.bind(allow);
     b.stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 
-    b.bind(kill);
-    b.stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+    #[cfg(target_arch = "x86_64")]
+    {
+        b.bind(kill);
+        b.stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+    }
 
     b.bind(enosys);
     b.stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (ENOSYS as u32));
