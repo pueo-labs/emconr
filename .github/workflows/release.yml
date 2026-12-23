@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runs_on: [self-hosted, Linux, X64, pueo-linux]
+          - target: aarch64-unknown-linux-musl
+            runs_on: [self-hosted, Linux, ARM64, pueo-linux-arm64]
+    runs-on: ${{ matrix.runs_on }}
+    name: build (${{ matrix.target }})
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Locate toolchain
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Ensure musl target is installed
+        run: rustup target add "${{ matrix.target }}"
+
+      - name: Build static musl binary
+        env:
+          RUSTFLAGS: -C linker=rust-lld -C target-feature=+crt-static -C link-self-contained=yes
+        run: cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Verify static linkage and smoke test
+        run: |
+          BIN="target/${{ matrix.target }}/release/emconr"
+          INFO="$(file "$BIN")"
+          echo "$INFO"
+          echo "$INFO" | grep -q "statically linked"
+          if command -v ldd >/dev/null 2>&1; then
+            if ldd "$BIN" 2>&1 | grep -q "=>"; then
+              echo "binary has dynamic library dependencies" >&2
+              exit 1
+            fi
+          fi
+          "$BIN" doctor
+          TMPM="$(mktemp)"
+          cat >"$TMPM" <<EOF
+          version = 1
+          [[scenario]]
+          name = "smoke"
+          run = ["$PWD/$BIN", "--version"]
+          expect = "silent"
+          EOF
+          "$BIN" check "$TMPM"
+          rm -f "$TMPM"
+
+      - name: Package tarball and checksum
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            TAG="dev-${GITHUB_SHA::7}"
+          fi
+          PKG="emconr-${TAG}-${{ matrix.target }}"
+          STAGE="dist/${PKG}"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/emconr" "$STAGE/emconr"
+          cp LICENSE README.md "$STAGE/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "SHA256SUMS-${{ matrix.target }}.txt")
+          cat "dist/SHA256SUMS-${{ matrix.target }}.txt"
+
+      - name: Upload target artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS-${{ matrix.target }}.txt
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Combine checksums
+        run: |
+          cd dist
+          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt \
+            --title "$TAG" \
+            --generate-notes
