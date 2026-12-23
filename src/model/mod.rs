@@ -45,7 +45,7 @@ pub fn normalize_unix_path(path: &str) -> String {
         match seg {
             "" | "." => {}
             ".." => {
-                if !parts.is_empty() && *parts.last().unwrap() != ".." {
+                if matches!(parts.last(), Some(&seg) if seg != "..") {
                     parts.pop();
                 } else if !is_abs {
                     parts.push("..");

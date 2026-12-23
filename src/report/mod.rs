@@ -150,6 +150,10 @@ pub fn format_doctor_text(report: &DoctorReport) -> String {
         "ready for seccomp mode: {}\n",
         yes_no(report.ready_for_seccomp)
     ));
+    out.push_str(&format!(
+        "ready for unprivileged sink mode: {}\n",
+        yes_no(report.ready_for_seccomp)
+    ));
     out
 }
 

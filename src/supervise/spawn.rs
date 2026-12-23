@@ -187,8 +187,10 @@ pub fn spawn_under_seccomp(
         }
         // SAFETY: Set NO_NEW_PRIVS required for unprivileged seccomp installation.
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            // SAFETY: Reading thread-local errno and exiting child with _exit (async-signal-safe).
             let err = unsafe { *libc::__errno_location() };
             write_raw_errno(exec_err_wr_raw, err);
+            // SAFETY: Async-signal-safe immediate termination after prctl failure.
             unsafe { libc::_exit(126) };
         }
 
@@ -202,6 +204,7 @@ pub fn spawn_under_seccomp(
                 &prog as *const SockFprog,
             )
         } as c_int;
+        // SAFETY: Reading thread-local errno after failed seccomp syscall.
         if listener_fd < 0 && unsafe { *libc::__errno_location() } == libc::EINVAL {
             killable = 0;
             // SAFETY: Fallback for kernels 5.6..5.18 lacking WAIT_KILLABLE_RECV.
@@ -215,8 +218,10 @@ pub fn spawn_under_seccomp(
             } as c_int;
         }
         if listener_fd < 0 {
+            // SAFETY: Reading thread-local errno and exiting child with _exit.
             let err = unsafe { *libc::__errno_location() };
             write_raw_errno(exec_err_wr_raw, err);
+            // SAFETY: Async-signal-safe immediate termination after seccomp failure.
             unsafe { libc::_exit(125) };
         }
 
@@ -234,9 +239,11 @@ pub fn spawn_under_seccomp(
                 )
             };
             if n < 0 {
+                // SAFETY: Reading thread-local errno after interrupted write.
                 if unsafe { *libc::__errno_location() } == libc::EINTR {
                     continue;
                 }
+                // SAFETY: Async-signal-safe exit on broken ready pipe.
                 unsafe { libc::_exit(124) };
             }
             written += n as usize;
@@ -247,10 +254,12 @@ pub fn spawn_under_seccomp(
         loop {
             // SAFETY: Reading 1-byte go signal from go_rd_raw.
             let n = unsafe { libc::read(go_rd_raw, go.as_mut_ptr().cast(), 1) };
+            // SAFETY: Reading thread-local errno after interrupted read.
             if n < 0 && unsafe { *libc::__errno_location() } == libc::EINTR {
                 continue;
             }
             if n <= 0 {
+                // SAFETY: Async-signal-safe exit if parent closed go pipe.
                 unsafe { libc::_exit(123) };
             }
             break;
@@ -394,6 +403,7 @@ pub fn spawn_callback_under_seccomp(
                 &prog as *const SockFprog,
             )
         } as c_int;
+        // SAFETY: Reading thread-local errno after failed seccomp syscall.
         if listener_fd < 0 && unsafe { *libc::__errno_location() } == libc::EINVAL {
             killable = 0;
             // SAFETY: Fallback for kernels without WAIT_KILLABLE_RECV.
@@ -425,9 +435,11 @@ pub fn spawn_callback_under_seccomp(
                 )
             };
             if n < 0 {
+                // SAFETY: Reading thread-local errno after interrupted write.
                 if unsafe { *libc::__errno_location() } == libc::EINTR {
                     continue;
                 }
+                // SAFETY: Async-signal-safe exit on broken ready pipe.
                 unsafe { libc::_exit(124) };
             }
             written += n as usize;
@@ -437,10 +449,12 @@ pub fn spawn_callback_under_seccomp(
         loop {
             // SAFETY: Waiting for parent to finish pidfd_getfd.
             let n = unsafe { libc::read(go_rd_raw, go.as_mut_ptr().cast(), 1) };
+            // SAFETY: Reading thread-local errno after interrupted read.
             if n < 0 && unsafe { *libc::__errno_location() } == libc::EINTR {
                 continue;
             }
             if n <= 0 {
+                // SAFETY: Async-signal-safe exit if parent closed go pipe.
                 unsafe { libc::_exit(123) };
             }
             break;

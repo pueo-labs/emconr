@@ -1,6 +1,7 @@
 # Contributing
 
-emconr is in the design stage. The most useful contributions now are:
+emconr is in early development (pre-release). The most useful contributions
+now are:
 
 - Corrections to the research, with a source.
 - Gaps in the threat model.

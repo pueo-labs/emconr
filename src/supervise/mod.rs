@@ -1355,14 +1355,6 @@ fn handle_sendto(
                         || loopback_explicitly_allowed(ip, port, proto, &cfg.manifest)));
             if allowed {
                 let raw_dest = dest_pair.as_ref().map(|p| p.0.as_slice());
-                let payload = if len > 0 {
-                    match read_remote_mem(pid, buf_ptr, len as usize) {
-                        Ok(b) => b,
-                        Err(_) => return fail_closed_fd(listener, id, state),
-                    }
-                } else {
-                    Vec::new()
-                };
                 if cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
                     && !connected_ok
                     && !state.is_tree_loopback(ip, port, stype)
@@ -1391,10 +1383,41 @@ fn handle_sendto(
                         declared: None,
                     });
                 }
-                return match sendto_on_behalf(&dup, &payload, flags, raw_dest) {
-                    Ok(n) => resp_ok(id, n as i64),
-                    Err(e) => resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO)),
-                };
+                if len == 0 {
+                    return match sendto_on_behalf(&dup, &[], flags, raw_dest) {
+                        Ok(n) => resp_ok(id, n as i64),
+                        Err(e) => resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO)),
+                    };
+                }
+                // Copy in 64 KiB chunks so large loopback writes (>MAX_REMOTE_READ) succeed.
+                let total_len = len as usize;
+                let mut sent_total = 0usize;
+                while sent_total < total_len {
+                    let chunk_len = (total_len - sent_total).min(self::mem::MAX_REMOTE_READ);
+                    let Some(chunk_addr) = buf_ptr.checked_add(sent_total as u64) else {
+                        return resp_errno(id, libc::EFAULT);
+                    };
+                    let payload = match read_remote_mem(pid, chunk_addr, chunk_len) {
+                        Ok(b) => b,
+                        Err(_) => return fail_closed_fd(listener, id, state),
+                    };
+                    match sendto_on_behalf(&dup, &payload, flags, raw_dest) {
+                        Ok(n) => {
+                            let wrote = n as usize;
+                            sent_total += wrote;
+                            if wrote < chunk_len || stype == libc::SOCK_DGRAM {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            if sent_total > 0 {
+                                break;
+                            }
+                            return resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO));
+                        }
+                    }
+                }
+                return resp_ok(id, sent_total as i64);
             }
             state.push_event(Event {
                 seq: 0,
@@ -1875,7 +1898,10 @@ fn finish_recvfrom_reply(
         let Ok(cap_bytes) = read_remote_mem(pid, addrlen_ptr, 4) else {
             return resp_errno(id, libc::EFAULT);
         };
-        let cap = u32::from_ne_bytes(cap_bytes.try_into().unwrap()) as usize;
+        let Ok(cap_arr): Result<[u8; 4], _> = cap_bytes.try_into() else {
+            return resp_errno(id, libc::EFAULT);
+        };
+        let cap = u32::from_ne_bytes(cap_arr) as usize;
         let copy_len = cap.min(orig_peer_raw.len());
         if copy_len > 0 && write_remote_mem(pid, src_addr_ptr, &orig_peer_raw[..copy_len]).is_err()
         {

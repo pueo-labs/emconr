@@ -68,7 +68,7 @@ comparison.
   in an in-toto statement and sign it. emconr itself never signs or uploads.
 
 ```toml
-# EGRESS.toml (planned format)
+# EGRESS.toml (format v1)
 version = 1
 
 [[allow]]

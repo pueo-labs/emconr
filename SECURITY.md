@@ -1,7 +1,7 @@
 # Security policy
 
-emconr is not built yet. This policy applies to the design documents now and
-to the code once it exists.
+emconr is in early development (pre-release). This policy applies to the
+design documents and implementation.
 
 ## Reporting
 
