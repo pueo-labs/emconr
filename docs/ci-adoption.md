@@ -54,7 +54,7 @@ by `blisspixel/fitr`.
 
 While `emconr` is private, GitHub allows sharing workflows only within the
 same repository owner [90], and private repositories run on self-hosted
-runners only:
+runners only. Call `.github/workflows/reusable-check.yml`:
 
 ```yaml
 name: emconr
@@ -65,14 +65,16 @@ on:
 
 jobs:
   egress-gate:
-    runs-on: [self-hosted, Linux, X64, pueo-linux]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run emconr check
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          emconr check --receipt-dir receipts EGRESS.toml
+    uses: pueo-labs/emconr/.github/workflows/reusable-check.yml@main
+    with:
+      manifest: EGRESS.toml
+      emconr_ref: main
+      post_summary: true
 ```
+
+The reusable workflow builds `emconr`, runs
+`emconr check --receipt-dir .emconr-receipts --markdown`, and appends the
+summary table to `$GITHUB_STEP_SUMMARY`.
 
 For public repositories under another owner once release binaries are
 published (Milestone 11), pin the static binary download by SHA-256 checksum
@@ -99,7 +101,7 @@ attestation step [64]:
           ./emconr run --manifest EGRESS.toml --intoto \
             --receipt emconr-statement.json -- ./target/release/myapp --help
       - name: Attest receipt statement
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ./target/release/myapp
 ```

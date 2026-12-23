@@ -15,9 +15,10 @@ declare. Nothing leaves the machine. No root. One static binary.
 > stripping, the 15-row false-silent corpus, independent workflow acceptance
 > with path witnesses and server-coverage guards, soak `--summary-interval`
 > summaries, and a read-only-by-default stdio MCP server are implemented.
-> Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners. The
-> optional namespace+smoltcp sink and packaging remain planned. No release
-> exists yet.
+> Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners. Reusable
+> self-hosted CI, static musl release workflow, and AUR packaging files are
+> ready; the optional namespace+smoltcp sink remains deferred. No release tag
+> has been published yet.
 
 Recorded session against synthetic documentation targets (binary path
 shortened to `./emconr`):

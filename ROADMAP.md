@@ -29,8 +29,11 @@ receipt, needs no root, and nothing leaves the machine.
   read-only-by-default stdio MCP server (`emconr mcp [--allow-run]`), and
   IPv4-only fallback in the DNS responder and TCP sink.
 - Self-hosted CI runs natively on Linux x86_64 and ARM64.
-- Optional namespace+smoltcp sink and packaging remain planned.
-- No release exists yet.
+- Reusable self-hosted CI workflow (`.github/workflows/reusable-check.yml`),
+  static musl release pipeline (`.github/workflows/release.yml`), and AUR
+  packaging files (`packaging/aur/`) are written.
+- Optional namespace+smoltcp sink remains deferred. No release tag has been
+  published yet.
 
 ## Milestones
 
@@ -100,8 +103,10 @@ README status in the same change.
       ([docs/ci-adoption.md](docs/ci-adoption.md)).
 
 ### 11. Packaging
-- [ ] Static musl release binaries with checksums and provenance.
-- [ ] AUR package.
+- [ ] Static musl release binaries with checksums and provenance (workflow
+      `.github/workflows/release.yml` ready; awaiting first `v*` release tag).
+- [ ] AUR package (`packaging/aur/PKGBUILD` and `.SRCINFO` ready; awaiting
+      first `v*` release tag and publication).
 
 ## Deferred and non-goals
 

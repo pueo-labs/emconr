@@ -1,0 +1,57 @@
+name: Reusable emconr check
+
+on:
+  workflow_call:
+    inputs:
+      manifest:
+        description: Path to EGRESS.toml inside the caller repository
+        required: false
+        type: string
+        default: EGRESS.toml
+      emconr_ref:
+        description: Git ref (tag or commit SHA) of pueo-labs/emconr to build
+        required: false
+        type: string
+        default: main
+      post_summary:
+        description: Append Markdown summary table to GITHUB_STEP_SUMMARY
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  emconr-check:
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v7
+        with:
+          path: caller
+
+      - name: Checkout emconr
+        uses: actions/checkout@v7
+        with:
+          repository: pueo-labs/emconr
+          ref: ${{ inputs.emconr_ref }}
+          path: emconr-src
+
+      - name: Locate toolchain
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Build emconr
+        working-directory: emconr-src
+        run: cargo build --release --locked
+
+      - name: Run emconr check
+        working-directory: caller
+        run: |
+          EMCONR="$GITHUB_WORKSPACE/emconr-src/target/release/emconr"
+          mkdir -p .emconr-receipts
+          if [ "${{ inputs.post_summary }}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            "$EMCONR" check --receipt-dir .emconr-receipts --markdown "${{ inputs.manifest }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            "$EMCONR" check --receipt-dir .emconr-receipts "${{ inputs.manifest }}"
+          fi

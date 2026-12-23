@@ -15,9 +15,10 @@ default refusal of built-in resolver Unix sockets, `loopback = "tree"`, CI
 marker stripping, the 15-row false-silent corpus, independent workflow
 acceptance with path witnesses and server-coverage guards, soak
 `--summary-interval` summaries, a read-only-by-default stdio MCP server, and
-native Linux x86_64/ARM64 self-hosted CI are implemented. Optional
-namespace+smoltcp sink and packaging remain planned. Do not describe unbuilt
-features as working.
+native Linux x86_64/ARM64 self-hosted CI, reusable check workflow, static musl
+release workflow, and AUR packaging files are implemented. Optional
+namespace+smoltcp sink and first published release remain pending. Do not
+describe unbuilt features as working.
 
 ## Layout and seams (planned)
 
