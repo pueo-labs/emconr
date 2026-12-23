@@ -97,3 +97,17 @@ saying so. Bracketed numbers point to [references.md](references.md).
     and never stores raw stdout or witness file contents. Reconciles `silent`
     across docs as no non-local egress attempts in the observed process tree
     (allowed local IPC excluded; no host-wide claim).
+21. **Starter manifest recording (`record`) and local receipt diff (`diff`).**
+    `emconr record` wraps a command or test suite and emits a starter
+    `EGRESS.toml` where every distinct non-local destination carries
+    `why = "TODO"` so `emconr check` refuses (exit 3) until a human reviewer
+    justifies each rule, unlike permissive auto-generated profiles [92].
+    Refused fallback-capable resolver sockets immediately followed by a DNS
+    query from the same pid are omitted, and fake IPs from `198.18.0.0/15` are
+    collapsed to their host entries. `emconr diff` compares canonical
+    destinations between two local receipts (raw or in-toto wrapped), exits 1
+    on added destinations or clean-to-bad verdict regression, and exits 0 for
+    vanished destinations listed as pruning candidates (with `--json` and
+    `--markdown` for CI summaries [91]). While private, same-owner CI uses
+    self-hosted reusable workflows; public adopters use digest-pinned release
+    binaries [90] [91].

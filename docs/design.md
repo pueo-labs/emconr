@@ -1,11 +1,11 @@
 # Design
 
 Status: `seccomp` mode, unprivileged in-supervisor `sink` and `both` modes,
-`doctor`, `run`, `check`, `explain`, `demo`, DNS answering with source-address
-rewrite, built-in resolver socket refusal, `loopback = "tree"`, CI marker
-stripping, and the 15-row false-silent corpus are implemented. Soak mode, the
-MCP server, and the optional namespace+smoltcp sink remain planned. Bracketed
-numbers point to [references.md](references.md).
+`doctor`, `run`, `check`, `record`, `diff`, `explain`, `demo`, DNS answering
+with source-address rewrite, built-in resolver socket refusal,
+`loopback = "tree"`, CI marker stripping, and the 15-row false-silent corpus
+are implemented. Soak mode, the MCP server, and the optional namespace+smoltcp
+sink remain planned. Bracketed numbers point to [references.md](references.md).
 
 ## Goals
 
@@ -131,6 +131,8 @@ workflow exits 1 in `emconr check` while preserving valid network evidence.
 emconr run [--mode seccomp|sink|both] [--duration 60s] [--manifest EGRESS.toml]
            [--receipt emconr-receipt.json] [--intoto] [--keep-argv] -- <command>...
 emconr check [EGRESS.toml]          # run every [[scenario]] in the manifest
+emconr record [--output EGRESS.toml] -- <command>...
+emconr diff <old.json> <new.json> [--json] [--markdown]
 emconr doctor                       # kernel, seccomp, userns, TUN, canary self-test
 emconr explain <receipt> [event]    # plain-language reading of a receipt
 emconr demo                         # bundled noisy fixture for a first look

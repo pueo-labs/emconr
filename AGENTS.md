@@ -8,8 +8,8 @@ receipt. A wrong `silent` verdict is the worst possible bug.
 ## Current stage
 
 Early development (pre-release). `seccomp`, unprivileged in-supervisor `sink`,
-and `both` modes (`doctor`, `run`, `check`, `explain`, `demo`), `EGRESS.toml`
-v1, receipt v1, `--intoto` wrapping, in-supervisor DNS answering with
+and `both` modes (`doctor`, `run`, `check`, `record`, `diff`, `explain`,
+`demo`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor DNS answering with
 source-address rewrite, TLS SNI / HTTP `Host` capture, default refusal of
 built-in resolver Unix sockets, `loopback = "tree"`, CI marker stripping,
 the 15-row false-silent corpus, and independent workflow acceptance with path

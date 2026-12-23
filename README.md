@@ -7,10 +7,10 @@ record every host it tries to reach, and fail CI on anything you did not
 declare. Nothing leaves the machine. No root. One static binary.
 
 > **Status: early development (pre-release).** `seccomp` mode, unprivileged
-> in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `explain`,
-> `demo`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor DNS
-> answering (with source-address rewrite), TLS SNI and HTTP `Host` capture,
-> default refusal of built-in delegating resolver Unix sockets,
+> in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `record`,
+> `diff`, `explain`, `demo`), `EGRESS.toml` v1, receipt v1, `--intoto`
+> wrapping and CI signing docs, in-supervisor DNS answering (with
+> source-address rewrite), TLS SNI and HTTP `Host` capture, default refusal of built-in delegating resolver Unix sockets,
 > `loopback = "tree"`, CI marker stripping, the 15-row false-silent corpus,
 > and independent workflow acceptance with path witnesses and server-coverage
 > guards are implemented. Soak mode, the MCP server, and the optional
@@ -105,6 +105,7 @@ the default mode. Windows may follow later; macOS is not planned. See
   not mean.
 - [docs/use-cases.md](docs/use-cases.md): who would use it and how.
 - [docs/DECISIONS.md](docs/DECISIONS.md): recorded design decisions.
+- [docs/ci-adoption.md](docs/ci-adoption.md): five-minute CI adoption, diff summaries, and in-toto signing examples.
 - [docs/references.md](docs/references.md): every source cited.
 
 ## Contributing

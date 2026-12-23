@@ -7,12 +7,14 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use emconr::model::{
     ArgvField, BUILTIN_REFUSED_RESOLVER_SOCKETS, EnvironmentInfo, Expect, Manifest, ManifestInfo,
-    RECEIPT_SCHEMA_V1, Receipt, RunInfo, RunMode, SubjectInfo, SummaryInfo, ToolInfo,
-    WorkflowExpect, WorkflowObservations, WorkflowResult, combined_exit_code, evaluate_verdict,
-    evaluate_workflow, parse_duration, receipt::rfc3339_now_utc, sha256_bytes, sha256_file,
+    RECEIPT_SCHEMA_V1, Receipt, RunInfo, RunMode, SubjectInfo, SummaryInfo, ToolInfo, Verdict,
+    WorkflowExpect, WorkflowObservations, WorkflowResult, combined_exit_code, diff_receipts,
+    evaluate_verdict, evaluate_workflow, generate_starter_manifest, parse_duration,
+    receipt::rfc3339_now_utc, sha256_bytes, sha256_file,
 };
 use emconr::report::{
-    format_doctor_text, format_explain_event, format_receipt_text, should_use_color,
+    format_diff_markdown, format_diff_text, format_doctor_text, format_explain_event,
+    format_receipt_text, should_use_color,
 };
 use emconr::supervise::{
     DnsMode, RunConfig,
@@ -119,6 +121,34 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Run a command and emit a starter EGRESS.toml with why = "TODO" entries
+    Record {
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "sink")]
+        mode: ModeArg,
+        #[arg(long, default_value = "60s")]
+        duration: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "recorded")]
+        scenario: String,
+        #[arg(long)]
+        keep_ci_env: bool,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+    /// Compare destinations between two local receipt JSON files
+    Diff {
+        old_receipt: PathBuf,
+        new_receipt: PathBuf,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        markdown: bool,
+    },
     #[command(hide = true)]
     InternalCanary,
     #[command(hide = true)]
@@ -133,6 +163,31 @@ fn main() -> ExitCode {
         Commands::Doctor { json } => cmd_doctor(json),
         Commands::Explain { receipt, event } => cmd_explain(&receipt, event),
         Commands::Demo { json } => cmd_demo(json),
+        Commands::Record {
+            output,
+            mode,
+            duration,
+            name,
+            scenario,
+            keep_ci_env,
+            overwrite,
+            cmd,
+        } => cmd_record(RecordArgs {
+            output,
+            mode: mode.into(),
+            duration,
+            name,
+            scenario,
+            keep_ci_env,
+            overwrite,
+            cmd,
+        }),
+        Commands::Diff {
+            old_receipt,
+            new_receipt,
+            json,
+            markdown,
+        } => cmd_diff(&old_receipt, &new_receipt, json, markdown),
         Commands::Run {
             mode,
             dns_mode,
@@ -209,25 +264,35 @@ fn cmd_doctor(json: bool) -> i32 {
     if report.ready_for_seccomp { 0 } else { 2 }
 }
 
+struct RecordArgs {
+    output: Option<PathBuf>,
+    mode: RunMode,
+    duration: String,
+    name: Option<String>,
+    scenario: String,
+    keep_ci_env: bool,
+    overwrite: bool,
+    cmd: Vec<String>,
+}
+
+fn load_receipt_file(path: &Path) -> Result<Receipt, String> {
+    let data = std::fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    match serde_json::from_str::<Receipt>(&data) {
+        Ok(r) => Ok(r),
+        Err(e) => match serde_json::from_str::<emconr::model::InTotoStatement>(&data) {
+            Ok(stmt) => Ok(stmt.predicate),
+            Err(_) => Err(format!("invalid receipt JSON in {}: {e}", path.display())),
+        },
+    }
+}
+
 fn cmd_explain(path: &Path, event_seq: Option<u64>) -> i32 {
-    let data = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("emconr: failed to read {}: {e}", path.display());
-            return 3;
-        }
-    };
-    let receipt: Receipt = match serde_json::from_str(&data) {
+    let receipt = match load_receipt_file(path) {
         Ok(r) => r,
         Err(e) => {
-            // Also accept an in-toto Statement wrapper.
-            match serde_json::from_str::<emconr::model::InTotoStatement>(&data) {
-                Ok(stmt) => stmt.predicate,
-                Err(_) => {
-                    eprintln!("emconr: invalid receipt JSON in {}: {e}", path.display());
-                    return 3;
-                }
-            }
+            eprintln!("emconr: {e}");
+            return 3;
         }
     };
     match format_explain_event(&receipt, event_seq) {
@@ -240,6 +305,126 @@ fn cmd_explain(path: &Path, event_seq: Option<u64>) -> i32 {
             3
         }
     }
+}
+
+fn cmd_diff(old_path: &Path, new_path: &Path, json: bool, markdown: bool) -> i32 {
+    let old = match load_receipt_file(old_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("emconr: {e}");
+            return 3;
+        }
+    };
+    let new = match load_receipt_file(new_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("emconr: {e}");
+            return 3;
+        }
+    };
+    let diff = diff_receipts(&old, &new);
+    if json {
+        match serde_json::to_string_pretty(&diff) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("emconr: failed to serialize diff: {e}");
+                return 2;
+            }
+        }
+    } else if markdown {
+        print!("{}", format_diff_markdown(&diff));
+    } else {
+        print!("{}", format_diff_text(&diff));
+    }
+    diff.exit_code()
+}
+
+fn cmd_record(args: RecordArgs) -> i32 {
+    if let Some(ref out_path) = args.output
+        && out_path.exists()
+        && !args.overwrite
+    {
+        eprintln!(
+            "emconr: {} already exists (pass --overwrite to replace)",
+            out_path.display()
+        );
+        return 3;
+    }
+    let duration = match parse_duration(&args.duration) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("emconr: {e}");
+            return 3;
+        }
+    };
+    let subject_name = args.name.unwrap_or_else(|| {
+        Path::new(&args.cmd[0])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("subject")
+            .to_string()
+    });
+    let manifest = Manifest::empty(args.mode, args.duration.clone());
+    let cfg = RunConfig {
+        argv: args.cmd.clone(),
+        env_overrides: BTreeMap::new(),
+        keep_ci_env: args.keep_ci_env,
+        duration,
+        mode: args.mode,
+        dns_mode: DnsMode::AnswerInSupervisor,
+        manifest,
+        run_canary: true,
+        inject_handler_panic: false,
+        inject_unknown_fd_fault: false,
+        capture_stdout: args.output.is_none(),
+        forward_stdout: args.output.is_some(),
+    };
+    let receipt = match execute_and_build_receipt(
+        &cfg,
+        Some(args.scenario.clone()),
+        None,
+        Some(subject_name.clone()),
+        Expect::Silent,
+        None,
+        false,
+        &args.duration,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("emconr: failed to run subject for record: {e}");
+            return 2;
+        }
+    };
+    if receipt.verdict == Verdict::Inconclusive {
+        eprintln!(
+            "emconr: refusing to generate manifest from inconclusive run (coverage incomplete)"
+        );
+        return 2;
+    }
+    let generated = generate_starter_manifest(
+        &receipt,
+        &subject_name,
+        &args.scenario,
+        &args.cmd,
+        args.mode,
+        &args.duration,
+    );
+    if let Err(e) = Manifest::parse_toml(&generated) {
+        eprintln!("emconr: internal error generating manifest: {e}");
+        return 2;
+    }
+    match args.output {
+        Some(path) => {
+            if let Err(e) = std::fs::write(&path, &generated) {
+                eprintln!("emconr: failed to write {}: {e}", path.display());
+                return 2;
+            }
+            eprintln!("emconr: wrote starter manifest to {}", path.display());
+        }
+        None => print!("{generated}"),
+    }
+    0
 }
 
 fn run_internal_demo_subject() -> i32 {
@@ -627,6 +812,11 @@ fn execute_and_build_receipt(
             "workflow acceptance not asserted for this scenario (observation-only)".to_string(),
         );
     }
+    if looks_like_test_suite(&cfg.argv) || std::env::var_os("PYTEST_CURRENT_TEST").is_some() {
+        limits.push(
+            "test-suite run covers test paths, not necessarily the default user flow".to_string(),
+        );
+    }
 
     Ok(Receipt {
         schema: RECEIPT_SCHEMA_V1.to_string(),
@@ -673,4 +863,23 @@ fn execute_and_build_receipt(
         workflow,
         limits,
     })
+}
+
+fn looks_like_test_suite(argv: &[String]) -> bool {
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    let prog = Path::new(first)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first);
+    let second = argv.get(1).map(String::as_str);
+    match (prog, second) {
+        ("cargo" | "go" | "npm", Some("test")) => true,
+        ("pytest" | "py.test", _) => true,
+        ("python" | "python3", Some("-m")) => {
+            matches!(argv.get(2).map(String::as_str), Some("pytest" | "unittest"))
+        }
+        _ => false,
+    }
 }

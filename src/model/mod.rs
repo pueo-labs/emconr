@@ -1,8 +1,11 @@
+pub mod diff;
 pub mod event;
 pub mod manifest;
 pub mod receipt;
+pub mod record;
 pub mod verdict;
 
+pub use diff::{ReceiptDiff, diff_receipts};
 pub use event::{DstAddr, Event, EventAction, EventKind, FakeIpMapping};
 pub use manifest::{
     AllowRule, Cidr, DefaultsConfig, Expect, LoopbackPolicy, Manifest, ManifestError, Proto,
@@ -13,6 +16,7 @@ pub use receipt::{
     InTotoSubject, ManifestInfo, RECEIPT_SCHEMA_V1, Receipt, RunInfo, SubjectInfo, SummaryInfo,
     ToolInfo, sha256_bytes, sha256_file,
 };
+pub use record::generate_starter_manifest;
 pub use verdict::{
     Coverage, PathExercised, ProcessCoverage, Verdict, VerdictEvaluation, WorkflowObservations,
     WorkflowResult, WorkflowStatus, combined_exit_code, evaluate_verdict, evaluate_workflow,
