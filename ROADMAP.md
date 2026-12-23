@@ -19,8 +19,10 @@ receipt, needs no root, and nothing leaves the machine.
   "tree"` with on-behalf `bind`/`listen`/`connect`, non-loopback `listen`
   refusal, CI marker stripping, fail-closed supervisor fault handling, the
   15-row false-silent corpus (`tests/false_silent.rs`), resolver matrix tests
-  (`tests/resolver_matrix.rs`), `EGRESS.toml` parser, receipt v1 JSON writer,
-  and `--intoto` Statement wrapper.
+  (`tests/resolver_matrix.rs`), workflow acceptance separation with path
+  witnesses and server-coverage checks (`tests/workflow_acceptance.rs`),
+  `EGRESS.toml` parser, receipt v1 JSON writer, and `--intoto` Statement
+  wrapper.
 - Soak mode, MCP server, and optional namespace+smoltcp sink remain planned.
 - No release exists yet.
 

@@ -105,6 +105,8 @@ pub fn verify_canary() -> (bool, bool, String) {
         run_canary: false,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     match run_with_spawned(
         &cfg,

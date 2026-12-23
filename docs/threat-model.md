@@ -93,8 +93,13 @@ receipt. This is why emconr targets honest software.
 
 A receipt covers the code paths the run exercised for the time it ran. Timed
 beacons can fire minutes after start; one reported cadence is every ten
-minutes [51]. Use soak mode for long-running services. A `silent` verdict is
-not proof that the program never sends data. Receipts say so in `limits`.
+minutes [51]. Use soak mode for long-running services. A `silent` verdict
+means no non-local egress attempts occurred in the observed process tree
+during that run (allowed local IPC such as tree-owned loopback and
+non-delegating local Unix sockets does not break `silent`). It is not a
+host-wide claim and not proof that the program never sends data. Receipts say
+so in `limits`, and observation-only scenarios without `[scenario.workflow]`
+explicitly record `workflow.status = "not_asserted"`.
 
 ### `process_vm_writev`, `getpeername`, and cached fake addresses
 

@@ -60,6 +60,8 @@ fn run_py(
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     run_command(&cfg).expect("supervisor run should succeed")
 }
@@ -376,6 +378,8 @@ fn row_8_child_process_tgid_lookup_and_unknown_fd_fault() {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: true,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     let fault_out = run_command(&cfg).expect("fault run returns Ok with faulted coverage");
     assert_eq!(fault_out.coverage.supervisor, "faulted");
@@ -408,6 +412,8 @@ fn row_9_handler_panic_fails_closed_inconclusive() {
         run_canary: true,
         inject_handler_panic: true,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     let out = run_command(&cfg).expect("panic run must be caught and return faulted output");
     assert_eq!(out.coverage.supervisor, "faulted");
@@ -543,6 +549,8 @@ fn sink_mode_preserves_zero_false_silents() {
             run_canary: true,
             inject_handler_panic: inject_panic,
             inject_unknown_fd_fault: inject_fd,
+            capture_stdout: false,
+            forward_stdout: true,
         };
         let out = run_command(&cfg).expect("sink run should succeed");
         evaluate_verdict(&out.events, &out.coverage, &m, Expect::Silent, true)

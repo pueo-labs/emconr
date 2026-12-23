@@ -182,6 +182,20 @@
     "verdict": {
       "enum": ["silent", "matches_declared", "undeclared_egress", "inconclusive"]
     },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "path_exercised", "server_coverage_required"],
+      "properties": {
+        "status": { "enum": ["passed", "failed", "not_asserted"] },
+        "path_exercised": { "enum": ["intended", "fallback", "absent", "not_asserted"] },
+        "witness": { "type": ["string", "null"] },
+        "unchanged_verified": { "type": ["boolean", "null"] },
+        "server_coverage_required": { "type": "boolean" },
+        "server_coverage_met": { "type": ["boolean", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
     "limits": {
       "type": "array",
       "items": { "type": "string" }

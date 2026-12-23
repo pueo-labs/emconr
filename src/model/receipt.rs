@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::event::{Event, FakeIpMapping};
-use super::verdict::{Coverage, ProcessCoverage, Verdict};
+use super::verdict::{Coverage, ProcessCoverage, Verdict, WorkflowResult};
 
 pub const RECEIPT_SCHEMA_V1: &str = "emconr.receipt/v1";
 pub const INTOTO_STATEMENT_V1: &str = "https://in-toto.io/Statement/v1";
@@ -27,6 +27,8 @@ pub struct Receipt {
     pub fake_ip_map: Vec<FakeIpMapping>,
     pub summary: SummaryInfo,
     pub verdict: Verdict,
+    #[serde(default)]
+    pub workflow: WorkflowResult,
     pub limits: Vec<String>,
 }
 

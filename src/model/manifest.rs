@@ -209,6 +209,19 @@ pub enum Expect {
     Declared,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowExpect {
+    pub expect_exit: Option<Vec<i32>>,
+    pub witness_file: Option<String>,
+    pub witness_stdout: Option<String>,
+    pub fallback_stdout: Option<String>,
+    #[serde(default)]
+    pub unchanged_files: Vec<String>,
+    #[serde(default)]
+    pub require_server_coverage: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
@@ -219,6 +232,8 @@ pub struct Scenario {
     pub expect: Expect,
     pub duration: Option<String>,
     pub mode: Option<RunMode>,
+    #[serde(default)]
+    pub workflow: Option<WorkflowExpect>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,6 +500,10 @@ impl Manifest {
                 parse_duration(dur)
                     .map_err(|e| ManifestError(format!("scenario '{}': {e}", sc.name)))?;
             }
+            if let Some(wf) = &sc.workflow {
+                validate_workflow_expect(wf)
+                    .map_err(|msg| ManifestError(format!("scenario '{}': {msg}", sc.name)))?;
+            }
         }
         Ok(())
     }
@@ -503,6 +522,44 @@ impl Manifest {
             scenario: Vec::new(),
         }
     }
+}
+
+fn validate_workflow_expect(wf: &WorkflowExpect) -> Result<(), String> {
+    if wf.expect_exit.is_none()
+        && wf.witness_file.is_none()
+        && wf.witness_stdout.is_none()
+        && wf.fallback_stdout.is_none()
+        && wf.unchanged_files.is_empty()
+        && !wf.require_server_coverage
+    {
+        return Err("workflow must specify at least one acceptance predicate".to_string());
+    }
+    if let Some(codes) = &wf.expect_exit
+        && codes.is_empty()
+    {
+        return Err("workflow.expect_exit must not be empty when specified".to_string());
+    }
+    if let Some(p) = &wf.witness_file
+        && p.trim().is_empty()
+    {
+        return Err("workflow.witness_file must not be empty".to_string());
+    }
+    if let Some(s) = &wf.witness_stdout
+        && s.trim().is_empty()
+    {
+        return Err("workflow.witness_stdout must not be empty".to_string());
+    }
+    if let Some(s) = &wf.fallback_stdout
+        && s.trim().is_empty()
+    {
+        return Err("workflow.fallback_stdout must not be empty".to_string());
+    }
+    for p in &wf.unchanged_files {
+        if p.trim().is_empty() {
+            return Err("workflow.unchanged_files entries must not be empty".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn validate_host_pattern(host: &str) -> Result<(), String> {

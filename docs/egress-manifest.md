@@ -66,8 +66,14 @@ duration = "30s"
 | `scenario[].name` | yes | Identifier for reports. |
 | `scenario[].run` | yes | Command as an argument list. No shell. |
 | `scenario[].env` | no | Extra environment variables. Values are not stored in receipts, only names. |
-| `scenario[].expect` | yes | `silent` (no attempts at all) or `declared` (attempts allowed if they match). |
+| `scenario[].expect` | yes | `silent` (no non-local egress attempts; allowed local IPC such as tree-owned loopback and non-delegating local Unix sockets does not break `silent`, and no host-wide claim is made) or `declared` (non-local attempts allowed if they match). |
 | `scenario[].duration`, `scenario[].mode` | no | Overrides of the defaults. |
+| `scenario[].workflow.expect_exit` | no | List of accepted subject exit codes (supports expected nonzero exits for refusal tests). |
+| `scenario[].workflow.witness_file` | no | Path to a non-empty file that must exist after the run (only a short SHA-256 prefix is recorded, never contents). |
+| `scenario[].workflow.witness_stdout` | no | Substring matched in bounded (1 MiB) in-memory stdout to confirm the intended path ran (raw stdout is never stored). |
+| `scenario[].workflow.fallback_stdout` | no | Substring identifying an alternate fallback path; if observed without `witness_stdout`, records `path_exercised = "fallback"` and fails workflow acceptance. |
+| `scenario[].workflow.unchanged_files` | no | Files that must exist before and after the run with identical SHA-256 digests. |
+| `scenario[].workflow.require_server_coverage` | no | When `true`, requires healthy coverage, `process_coverage = "full_tree"`, and at least one loopback listener started inside the subject tree. |
 
 ## Matching rules
 
@@ -78,7 +84,8 @@ duration = "30s"
   supervisor, so most programs stop at the named DNS event unless they use
   literal addresses.
 - Anything not matched is undeclared. There is no implicit allow list.
-- `expect = "silent"` fails on any non-local attempt, even a declared one.
+- `expect = "silent"` fails on any non-local attempt, even a declared one. Allowed local IPC (tree-owned loopback and non-delegating local Unix sockets) does not break `silent`; `silent` covers only the observed process tree for the scenario duration and makes no host-wide claim.
+- Network observation (`receipt.verdict`) and workflow acceptance (`receipt.workflow`) are evaluated independently. Omitting `[scenario.workflow]` keeps the scenario observation-only (`workflow.status = "not_asserted"`). A required CI pass under `emconr check` needs both clean network observation and passed workflow acceptance; `inconclusive` coverage always exits 2.
 
 ## Design notes
 

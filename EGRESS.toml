@@ -12,7 +12,15 @@ name = "version-silent"
 run = ["./target/debug/emconr", "--version"]
 expect = "silent"
 
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "emconr "
+
 [[scenario]]
 name = "explain-silent"
 run = ["./target/debug/emconr", "explain", "schemas/examples/valid-receipt.json"]
 expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "EMCON REPORT"
