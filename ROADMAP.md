@@ -10,7 +10,7 @@ receipt, needs no root, and nothing leaves the machine.
 
 - Research, design, formats, and JSON Schemas (`schemas/`) are written.
 - Core Rust CLI is implemented (`doctor`, `run`, `check`, `record`, `diff`,
-  `explain`, `demo`):
+  `explain`, `demo`, `mcp`):
   hand-written classic BPF filter, seccomp user-notification supervisor,
   canary self-test, in-supervisor IPv4+IPv6 DNS responder with source-address
   rewrite (`NXDOMAIN` in `seccomp`; unique `198.18.0.0/15` fake `A` IP and
@@ -24,9 +24,10 @@ receipt, needs no root, and nothing leaves the machine.
   witnesses and server-coverage checks (`tests/workflow_acceptance.rs`),
   starter manifest recording and local receipt diffing
   (`tests/record_and_diff.rs`), `EGRESS.toml` parser, receipt v1 JSON writer,
-  `--intoto` Statement wrapper, and CI adoption/signing guide
-  (`docs/ci-adoption.md`).
-- Soak mode, MCP server, and optional namespace+smoltcp sink remain planned.
+  `--intoto` Statement wrapper, CI adoption/signing guide
+  (`docs/ci-adoption.md`), soak `--summary-interval` stderr summaries, and
+  read-only-by-default stdio MCP server (`emconr mcp [--allow-run]`).
+- Optional namespace+smoltcp sink and packaging remain planned.
 - No release exists yet.
 
 ## Milestones
@@ -83,11 +84,14 @@ README status in the same change.
 - [ ] Optional namespace, TUN, and smoltcp AnyIP backend (deferred).
 
 ### 8. Soak
-- [ ] `--duration` for long-running services, with periodic summaries.
+- [x] `--duration` with `--summary-interval` for long-running services, writing
+      periodic summaries to stderr (`tests/soak_and_mcp.rs`).
 
 ### 9. Read-only MCP server
-- [ ] Read and explain receipts and manifests over stdio.
-- [ ] `--allow-run` gate for running scenarios.
+- [x] Read and explain receipts, inspect manifests, diff receipts, and run
+      `doctor` over stdio (`src/mcp/mod.rs`).
+- [x] `--allow-run` gate for executing named scenarios from strictly validated
+      manifests.
 
 ### 10. in-toto Statement output
 - [x] `--intoto` wrapping and a documented signing example for CI

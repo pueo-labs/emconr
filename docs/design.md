@@ -1,11 +1,11 @@
 # Design
 
 Status: `seccomp` mode, unprivileged in-supervisor `sink` and `both` modes,
-`doctor`, `run`, `check`, `record`, `diff`, `explain`, `demo`, DNS answering
-with source-address rewrite, built-in resolver socket refusal,
-`loopback = "tree"`, CI marker stripping, and the 15-row false-silent corpus
-are implemented. Soak mode, the MCP server, and the optional namespace+smoltcp
-sink remain planned. Bracketed numbers point to [references.md](references.md).
+`doctor`, `run`, `check`, `record`, `diff`, `explain`, `demo`, `mcp`, soak
+periodic summaries, DNS answering with source-address rewrite, built-in
+resolver socket refusal, `loopback = "tree"`, CI marker stripping, and the
+15-row false-silent corpus are implemented. The optional namespace+smoltcp
+sink remains deferred. Bracketed numbers point to [references.md](references.md).
 
 ## Goals
 
@@ -106,8 +106,10 @@ the program would send first (SNI, Host, ports).
 
 ### Soak
 
-`--duration 15m` keeps the command alive (or restarts a server command once)
-to catch timed beacons. Some tools report usage periodically [51] [53].
+`--duration 15m --summary-interval 1m` keeps the command alive for the soak
+window and writes periodic event counts to stderr (leaving stdout clean for
+receipts) to catch timed beacons. Some tools report usage periodically [51]
+[53].
 
 ## Verdicts and exit codes
 

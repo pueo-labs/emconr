@@ -22,6 +22,7 @@ fn run_python(code: &str) -> emconr::supervise::RunOutput {
         inject_unknown_fd_fault: false,
         capture_stdout: false,
         forward_stdout: true,
+        summary_interval: None,
     };
     run_command(&cfg).expect("supervisor run should succeed")
 }
@@ -89,6 +90,7 @@ fn glibc_lookup_falls_through_to_udp_53_and_records_name() {
         inject_unknown_fd_fault: false,
         capture_stdout: false,
         forward_stdout: true,
+        summary_interval: None,
     };
     let out = run_command(&cfg).expect("supervisor run should succeed");
     assert_ne!(

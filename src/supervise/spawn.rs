@@ -321,7 +321,8 @@ pub fn spawn_under_seccomp(
         ));
     }
 
-    let remote_listener = i32::from_ne_bytes(ready_msg[0..4].try_into().unwrap());
+    let remote_listener =
+        i32::from_ne_bytes([ready_msg[0], ready_msg[1], ready_msg[2], ready_msg[3]]);
     let wait_killable_recv = ready_msg[4] == 1;
 
     let pidfd = match pidfd_open(child_pid) {
@@ -504,7 +505,8 @@ pub fn spawn_callback_under_seccomp(
             "canary child exited before sending listener fd",
         ));
     }
-    let remote_listener = i32::from_ne_bytes(ready_msg[0..4].try_into().unwrap());
+    let remote_listener =
+        i32::from_ne_bytes([ready_msg[0], ready_msg[1], ready_msg[2], ready_msg[3]]);
     let wait_killable_recv = ready_msg[4] == 1;
     let pidfd = match pidfd_open(child_pid) {
         Ok(fd) => fd,

@@ -54,6 +54,19 @@ impl SharedEventLog {
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
     }
+
+    /// Returns `(total_events, non_local_events, distinct_non_local_targets)` for soak summaries.
+    pub fn summary_counts(&self) -> (usize, usize, usize) {
+        let mut non_local = 0usize;
+        let mut distinct = HashSet::new();
+        for ev in &self.events {
+            if ev.kind.is_non_local() {
+                non_local += 1;
+                distinct.insert(ev.display_target());
+            }
+        }
+        (self.events.len(), non_local, distinct.len())
+    }
 }
 
 struct FakeIpAllocator {
