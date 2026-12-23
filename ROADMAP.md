@@ -9,7 +9,8 @@ receipt, needs no root, and nothing leaves the machine.
 ## Current state
 
 - Research, design, formats, and JSON Schemas (`schemas/`) are written.
-- Core Rust CLI is implemented (`doctor`, `run`, `check`, `explain`, `demo`):
+- Core Rust CLI is implemented (`doctor`, `run`, `check`, `record`, `diff`,
+  `explain`, `demo`):
   hand-written classic BPF filter, seccomp user-notification supervisor,
   canary self-test, in-supervisor IPv4+IPv6 DNS responder with source-address
   rewrite (`NXDOMAIN` in `seccomp`; unique `198.18.0.0/15` fake `A` IP and
@@ -21,8 +22,10 @@ receipt, needs no root, and nothing leaves the machine.
   15-row false-silent corpus (`tests/false_silent.rs`), resolver matrix tests
   (`tests/resolver_matrix.rs`), workflow acceptance separation with path
   witnesses and server-coverage checks (`tests/workflow_acceptance.rs`),
-  `EGRESS.toml` parser, receipt v1 JSON writer, and `--intoto` Statement
-  wrapper.
+  starter manifest recording and local receipt diffing
+  (`tests/record_and_diff.rs`), `EGRESS.toml` parser, receipt v1 JSON writer,
+  `--intoto` Statement wrapper, and CI adoption/signing guide
+  (`docs/ci-adoption.md`).
 - Soak mode, MCP server, and optional namespace+smoltcp sink remain planned.
 - No release exists yet.
 
@@ -87,7 +90,8 @@ README status in the same change.
 - [ ] `--allow-run` gate for running scenarios.
 
 ### 10. in-toto Statement output
-- [ ] `--intoto` wrapping and a documented signing example for CI.
+- [x] `--intoto` wrapping and a documented signing example for CI
+      ([docs/ci-adoption.md](docs/ci-adoption.md)).
 
 ### 11. Packaging
 - [ ] Static musl release binaries with checksums and provenance.

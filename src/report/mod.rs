@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 
-use crate::model::{EventKind, Receipt, Verdict, WorkflowStatus};
+use crate::model::{EventKind, Receipt, ReceiptDiff, Verdict, WorkflowStatus};
 use crate::supervise::doctor::DoctorReport;
 
 pub fn should_use_color() -> bool {
@@ -218,4 +218,77 @@ pub fn format_explain_event(receipt: &Receipt, event_seq: Option<u64>) -> Result
 
 fn yes_no(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
+}
+
+pub fn format_diff_text(diff: &ReceiptDiff) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "verdict: {} -> {}\n",
+        diff.old_verdict.as_str(),
+        diff.new_verdict.as_str()
+    ));
+    out.push_str(&format!(
+        "workflow: {} -> {}\n",
+        diff.old_workflow_status.as_str(),
+        diff.new_workflow_status.as_str()
+    ));
+    if diff.added.is_empty() && diff.vanished.is_empty() {
+        out.push_str("destinations: unchanged\n");
+        return out;
+    }
+    if !diff.added.is_empty() {
+        out.push_str("added destinations:\n");
+        for d in &diff.added {
+            out.push_str(&format!("  + {d}\n"));
+        }
+    }
+    if !diff.vanished.is_empty() {
+        out.push_str("vanished destinations (candidates to prune from EGRESS.toml):\n");
+        for d in &diff.vanished {
+            out.push_str(&format!("  - {d}\n"));
+        }
+    }
+    out
+}
+
+pub fn format_diff_markdown(diff: &ReceiptDiff) -> String {
+    let mut out = String::new();
+    out.push_str("### emconr receipt diff\n\n");
+    out.push_str("| Field | Before | After |\n");
+    out.push_str("| --- | --- | --- |\n");
+    out.push_str(&format!(
+        "| Verdict | `{}` | `{}` |\n",
+        diff.old_verdict.as_str(),
+        diff.new_verdict.as_str()
+    ));
+    out.push_str(&format!(
+        "| Workflow | `{}` | `{}` |\n",
+        diff.old_workflow_status.as_str(),
+        diff.new_workflow_status.as_str()
+    ));
+    out.push_str(&format!(
+        "| Added | - | {} |\n",
+        if diff.added.is_empty() {
+            "none".to_string()
+        } else {
+            diff.added
+                .iter()
+                .map(|d| format!("`{d}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ));
+    out.push_str(&format!(
+        "| Vanished | {} | - |\n",
+        if diff.vanished.is_empty() {
+            "none".to_string()
+        } else {
+            diff.vanished
+                .iter()
+                .map(|d| format!("`{d}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ));
+    out
 }

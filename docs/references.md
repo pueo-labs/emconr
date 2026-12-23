@@ -119,3 +119,6 @@ time). Counts change; treat them as a snapshot.
 87. sandlock on-behalf connect (`crates/sandlock-core/src/network/connect.rs#L22-L33`, checked 2026-12-22). https://github.com/multikernel/sandlock/blob/ffe7ff2c56e61b12b1194988c53fc97e6a8566d7/crates/sandlock-core/src/network/connect.rs#L22-L33
 88. Subtrace socket stack notes (`cmd/run/socket/socket.go#L296-L360`, checked 2026-12-22). https://github.com/subtrace/subtrace/blob/e3e3546b367ecc23d5fe5642491526ee969a6ff2/cmd/run/socket/socket.go#L296-L360
 89. Harden-Runner DNS proxy sinkhole (`dnsproxy.go#L187-L262`, checked 2026-12-22). https://github.com/step-security/agent/blob/7c29a9409b6586319880e44f5a3c81427fb55228/dnsproxy.go#L187-L262
+90. GitHub Docs, sharing workflows from private repositories and reusing pinned workflows (checked 2026-12-22). https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories
+91. Bullfrog action (`download_agent.sh`, `post.ts` step summary, checked 2026-12-22). https://github.com/bullfrogsec/bullfrog/blob/48c64bce915a545f0911bc9f67aa696f684ac1ea/action/src/post.ts#L53-L117
+92. sandlock `learn` mode documentation (checked 2026-12-22). https://github.com/multikernel/sandlock/blob/ffe7ff2c56e61b12b1194988c53fc97e6a8566d7/docs/learn.md
