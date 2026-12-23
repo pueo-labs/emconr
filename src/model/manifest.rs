@@ -76,6 +76,8 @@ pub struct DefaultsConfig {
     #[serde(default = "default_duration_str")]
     pub duration: String,
     #[serde(default)]
+    pub summary_interval: Option<String>,
+    #[serde(default)]
     pub mode: RunMode,
     #[serde(default = "default_true")]
     pub strip_ci_env: bool,
@@ -95,6 +97,7 @@ impl Default for DefaultsConfig {
             loopback: LoopbackPolicy::default(),
             unix: UnixPolicy::default(),
             duration: default_duration_str(),
+            summary_interval: None,
             mode: RunMode::default(),
             strip_ci_env: true,
         }
@@ -231,6 +234,7 @@ pub struct Scenario {
     pub env: BTreeMap<String, String>,
     pub expect: Expect,
     pub duration: Option<String>,
+    pub summary_interval: Option<String>,
     pub mode: Option<RunMode>,
     #[serde(default)]
     pub workflow: Option<WorkflowExpect>,
@@ -405,6 +409,9 @@ impl Manifest {
             )));
         }
         parse_duration(&self.defaults.duration)?;
+        if let Some(interval) = &self.defaults.summary_interval {
+            parse_duration(interval)?;
+        }
 
         let mut allow_ids = BTreeSet::new();
         for rule in &self.allow {
@@ -498,6 +505,10 @@ impl Manifest {
             }
             if let Some(dur) = &sc.duration {
                 parse_duration(dur)
+                    .map_err(|e| ManifestError(format!("scenario '{}': {e}", sc.name)))?;
+            }
+            if let Some(interval) = &sc.summary_interval {
+                parse_duration(interval)
                     .map_err(|e| ManifestError(format!("scenario '{}': {e}", sc.name)))?;
             }
             if let Some(wf) = &sc.workflow {

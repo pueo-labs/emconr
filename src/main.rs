@@ -5,22 +5,18 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use emconr::mcp::serve_stdio;
 use emconr::model::{
-    ArgvField, BUILTIN_REFUSED_RESOLVER_SOCKETS, EnvironmentInfo, Expect, Manifest, ManifestInfo,
-    RECEIPT_SCHEMA_V1, Receipt, RunInfo, RunMode, SubjectInfo, SummaryInfo, ToolInfo, Verdict,
-    WorkflowExpect, WorkflowObservations, WorkflowResult, combined_exit_code, diff_receipts,
-    evaluate_verdict, evaluate_workflow, generate_starter_manifest, parse_duration,
-    receipt::rfc3339_now_utc, sha256_bytes, sha256_file,
+    Expect, Manifest, ManifestInfo, RunMode, Verdict, combined_exit_code, diff_receipts,
+    generate_starter_manifest, parse_duration, sha256_bytes,
 };
 use emconr::report::{
     format_diff_markdown, format_diff_text, format_doctor_text, format_explain_event,
     format_receipt_text, should_use_color,
 };
+use emconr::runner::{execute_and_build_receipt, load_receipt_file};
 use emconr::supervise::{
-    DnsMode, RunConfig,
-    canary::run_internal_canary_child,
-    doctor::{kernel_release, run_doctor},
-    run_command,
+    DnsMode, RunConfig, canary::run_internal_canary_child, doctor::run_doctor,
 };
 
 #[derive(Parser)]
@@ -76,6 +72,8 @@ enum Commands {
         dns_mode: DnsModeArg,
         #[arg(long)]
         duration: Option<String>,
+        #[arg(long)]
+        summary_interval: Option<String>,
         #[arg(long)]
         manifest: Option<PathBuf>,
         #[arg(long)]
@@ -149,6 +147,11 @@ enum Commands {
         #[arg(long)]
         markdown: bool,
     },
+    /// Speak MCP JSON-RPC 2.0 over stdio (read-only unless --allow-run)
+    Mcp {
+        #[arg(long)]
+        allow_run: bool,
+    },
     #[command(hide = true)]
     InternalCanary,
     #[command(hide = true)]
@@ -188,10 +191,18 @@ fn main() -> ExitCode {
             json,
             markdown,
         } => cmd_diff(&old_receipt, &new_receipt, json, markdown),
+        Commands::Mcp { allow_run } => match serve_stdio(allow_run) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("emconr: mcp server error: {e}");
+                2
+            }
+        },
         Commands::Run {
             mode,
             dns_mode,
             duration,
+            summary_interval,
             manifest,
             receipt,
             intoto,
@@ -204,6 +215,7 @@ fn main() -> ExitCode {
             mode: mode.map(Into::into),
             dns_mode: dns_mode.into(),
             duration,
+            summary_interval,
             manifest,
             receipt,
             intoto,
@@ -238,6 +250,7 @@ struct RunArgs {
     mode: Option<RunMode>,
     dns_mode: DnsMode,
     duration: Option<String>,
+    summary_interval: Option<String>,
     manifest: Option<PathBuf>,
     receipt: Option<PathBuf>,
     intoto: bool,
@@ -245,6 +258,17 @@ struct RunArgs {
     keep_ci_env: bool,
     json: bool,
     expect: Expect,
+    cmd: Vec<String>,
+}
+
+struct RecordArgs {
+    output: Option<PathBuf>,
+    mode: RunMode,
+    duration: String,
+    name: Option<String>,
+    scenario: String,
+    keep_ci_env: bool,
+    overwrite: bool,
     cmd: Vec<String>,
 }
 
@@ -262,29 +286,6 @@ fn cmd_doctor(json: bool) -> i32 {
         print!("{}", format_doctor_text(&report));
     }
     if report.ready_for_seccomp { 0 } else { 2 }
-}
-
-struct RecordArgs {
-    output: Option<PathBuf>,
-    mode: RunMode,
-    duration: String,
-    name: Option<String>,
-    scenario: String,
-    keep_ci_env: bool,
-    overwrite: bool,
-    cmd: Vec<String>,
-}
-
-fn load_receipt_file(path: &Path) -> Result<Receipt, String> {
-    let data = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    match serde_json::from_str::<Receipt>(&data) {
-        Ok(r) => Ok(r),
-        Err(e) => match serde_json::from_str::<emconr::model::InTotoStatement>(&data) {
-            Ok(stmt) => Ok(stmt.predicate),
-            Err(_) => Err(format!("invalid receipt JSON in {}: {e}", path.display())),
-        },
-    }
 }
 
 fn cmd_explain(path: &Path, event_seq: Option<u64>) -> i32 {
@@ -379,6 +380,7 @@ fn cmd_record(args: RecordArgs) -> i32 {
         inject_unknown_fd_fault: false,
         capture_stdout: args.output.is_none(),
         forward_stdout: args.output.is_some(),
+        summary_interval: None,
     };
     let receipt = match execute_and_build_receipt(
         &cfg,
@@ -458,6 +460,7 @@ fn cmd_demo(json: bool) -> i32 {
         inject_unknown_fd_fault: false,
         capture_stdout: false,
         forward_stdout: !json,
+        summary_interval: None,
     };
     match execute_and_build_receipt(
         &cfg,
@@ -526,6 +529,20 @@ fn cmd_run(args: RunArgs) -> i32 {
             return 3;
         }
     };
+    let summary_interval = match args
+        .summary_interval
+        .as_deref()
+        .or(manifest.defaults.summary_interval.as_deref())
+    {
+        Some(s) => match parse_duration(s) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                eprintln!("emconr: {e}");
+                return 3;
+            }
+        },
+        None => None,
+    };
 
     let cfg = RunConfig {
         argv: args.cmd,
@@ -540,6 +557,7 @@ fn cmd_run(args: RunArgs) -> i32 {
         inject_unknown_fd_fault: false,
         capture_stdout: false,
         forward_stdout: !args.json,
+        summary_interval,
     };
 
     let receipt = match execute_and_build_receipt(
@@ -651,6 +669,20 @@ fn cmd_check(
                 return 3;
             }
         };
+        let summary_interval = match sc
+            .summary_interval
+            .as_deref()
+            .or(manifest.defaults.summary_interval.as_deref())
+        {
+            Some(s) => match parse_duration(s) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    eprintln!("emconr: scenario '{}': {e}", sc.name);
+                    return 3;
+                }
+            },
+            None => None,
+        };
         let capture_stdout = json
             || sc
                 .workflow
@@ -669,6 +701,7 @@ fn cmd_check(
             inject_unknown_fd_fault: false,
             capture_stdout,
             forward_stdout: !json,
+            summary_interval,
         };
         let receipt = match execute_and_build_receipt(
             &cfg,
@@ -713,173 +746,4 @@ fn cmd_check(
         }
     }
     worst_code
-}
-
-#[allow(clippy::too_many_arguments)]
-fn execute_and_build_receipt(
-    cfg: &RunConfig,
-    scenario: Option<String>,
-    manifest_info: Option<ManifestInfo>,
-    subject_name: Option<String>,
-    expect: Expect,
-    workflow_expect: Option<&WorkflowExpect>,
-    keep_argv: bool,
-    dur_str: &str,
-) -> std::io::Result<Receipt> {
-    let pre_hashes: Vec<(String, Option<String>)> = match workflow_expect {
-        Some(wf) => wf
-            .unchanged_files
-            .iter()
-            .map(|p| (p.clone(), sha256_file(Path::new(p)).ok()))
-            .collect(),
-        None => Vec::new(),
-    };
-
-    let out = run_command(cfg)?;
-    let sink_required = matches!(cfg.mode, RunMode::Sink | RunMode::Both);
-    let eval = evaluate_verdict(
-        &out.events,
-        &out.coverage,
-        &cfg.manifest,
-        expect,
-        sink_required,
-    );
-    let workflow = match workflow_expect {
-        Some(wf) => {
-            let stdout_text = out
-                .captured_stdout
-                .as_deref()
-                .map(String::from_utf8_lossy)
-                .unwrap_or_default();
-            let stdout_witness_matched = wf
-                .witness_stdout
-                .as_deref()
-                .is_some_and(|needle| stdout_text.contains(needle));
-            let stdout_fallback_matched = wf
-                .fallback_stdout
-                .as_deref()
-                .is_some_and(|needle| stdout_text.contains(needle));
-            let witness_file_sha256 = wf.witness_file.as_deref().and_then(|p| {
-                let path = Path::new(p);
-                let meta = std::fs::metadata(path).ok()?;
-                if !meta.is_file() || meta.len() == 0 {
-                    return None;
-                }
-                sha256_file(path).ok()
-            });
-            let unchanged_results = pre_hashes
-                .iter()
-                .map(|(p, before)| {
-                    let after = sha256_file(Path::new(p)).ok();
-                    let ok = before.is_some() && before == &after;
-                    (p.clone(), ok)
-                })
-                .collect();
-            let obs = WorkflowObservations {
-                subject_exit: out.subject_exit,
-                timed_out: out.timed_out,
-                stdout_witness_matched,
-                stdout_fallback_matched,
-                witness_file_sha256,
-                unchanged_results,
-                process_coverage: eval.process_coverage,
-                tree_loopback_listeners: out.tree_loopback_listeners,
-                coverage_healthy: out.coverage.is_healthy(sink_required),
-            };
-            evaluate_workflow(Some(wf), &obs)
-        }
-        None => WorkflowResult::not_asserted(),
-    };
-    let exe_sha = sha256_file(&out.resolved_exe).unwrap_or_else(|_| "unknown".to_string());
-
-    let mut limits = vec![
-        format!("covers code paths exercised during {dur_str}"),
-        "beacons firing after the scenario ends are not observed".to_string(),
-        format!(
-            "built-in resolver sockets refused by default: {}",
-            BUILTIN_REFUSED_RESOLVER_SOCKETS.join(", ")
-        ),
-        "D-Bus org.freedesktop.resolve1 is a documented delegation limit".to_string(),
-    ];
-    if !sink_required {
-        limits.push(
-            "seccomp mode: names seen from DNS queries; connections recorded by address"
-                .to_string(),
-        );
-    }
-    if workflow_expect.is_none() {
-        limits.push(
-            "workflow acceptance not asserted for this scenario (observation-only)".to_string(),
-        );
-    }
-    if looks_like_test_suite(&cfg.argv) || std::env::var_os("PYTEST_CURRENT_TEST").is_some() {
-        limits.push(
-            "test-suite run covers test paths, not necessarily the default user flow".to_string(),
-        );
-    }
-
-    Ok(Receipt {
-        schema: RECEIPT_SCHEMA_V1.to_string(),
-        tool: ToolInfo {
-            name: "emconr".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-        },
-        run: RunInfo {
-            scenario,
-            started_at: rfc3339_now_utc(),
-            duration_ms: out.duration_ms,
-            mode: out.active_modes,
-            kernel: kernel_release(),
-            arch: std::env::consts::ARCH.to_string(),
-            subject_exit: out.subject_exit,
-            timed_out: out.timed_out,
-        },
-        subject: SubjectInfo {
-            name: subject_name,
-            path: cfg.argv[0].clone(),
-            sha256: exe_sha,
-            interpreter: None,
-            argv: if keep_argv {
-                ArgvField::Args(cfg.argv.clone())
-            } else {
-                ArgvField::redacted()
-            },
-        },
-        manifest: manifest_info,
-        environment: EnvironmentInfo {
-            names_set: out.names_set,
-            names_removed: out.names_removed,
-        },
-        coverage: out.coverage,
-        process_coverage: eval.process_coverage,
-        events: eval.annotated_events,
-        fake_ip_map: out.fake_ip_map,
-        summary: SummaryInfo {
-            attempts: eval.attempts,
-            undeclared: eval.undeclared,
-            declared_used: eval.declared_used,
-        },
-        verdict: eval.verdict,
-        workflow,
-        limits,
-    })
-}
-
-fn looks_like_test_suite(argv: &[String]) -> bool {
-    let Some(first) = argv.first() else {
-        return false;
-    };
-    let prog = Path::new(first)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(first);
-    let second = argv.get(1).map(String::as_str);
-    match (prog, second) {
-        ("cargo" | "go" | "npm", Some("test")) => true,
-        ("pytest" | "py.test", _) => true,
-        ("python" | "python3", Some("-m")) => {
-            matches!(argv.get(2).map(String::as_str), Some("pytest" | "unittest"))
-        }
-        _ => false,
-    }
 }

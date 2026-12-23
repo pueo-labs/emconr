@@ -111,3 +111,14 @@ saying so. Bracketed numbers point to [references.md](references.md).
     `--markdown` for CI summaries [91]). While private, same-owner CI uses
     self-hosted reusable workflows; public adopters use digest-pinned release
     binaries [90] [91].
+22. **Soak periodic summaries and read-only-by-default stdio MCP server.**
+    `--summary-interval` (CLI flag on `emconr run`, or `summary_interval` in
+    `EGRESS.toml` defaults/scenarios) emits periodic counts to stderr during
+    long `--duration` runs while keeping stdout clean for receipts.
+    `emconr mcp` speaks newline-delimited JSON-RPC 2.0 (MCP `2025-06-18` stdio
+    transport [67]) using only `std` and `serde_json` with a 1 MiB line cap,
+    no async runtime, and no `unsafe`. By default it exposes read-only tools
+    (`doctor`, `explain_receipt`, `inspect_manifest`, `diff_receipts`).
+    `run_scenario` is hidden and refused unless started with `--allow-run`, and
+    even then executes only an exact named scenario from a strictly validated
+    manifest with `argv` redacted (Decision 14).

@@ -9,13 +9,14 @@ receipt. A wrong `silent` verdict is the worst possible bug.
 
 Early development (pre-release). `seccomp`, unprivileged in-supervisor `sink`,
 and `both` modes (`doctor`, `run`, `check`, `record`, `diff`, `explain`,
-`demo`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor DNS answering with
-source-address rewrite, TLS SNI / HTTP `Host` capture, default refusal of
-built-in resolver Unix sockets, `loopback = "tree"`, CI marker stripping,
-the 15-row false-silent corpus, and independent workflow acceptance with path
-witnesses and server-coverage guards are implemented. Soak mode, MCP server, and
-optional namespace+smoltcp sink remain planned. Do not describe unbuilt
-features as working.
+`demo`, `mcp`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor
+DNS answering with source-address rewrite, TLS SNI / HTTP `Host` capture,
+default refusal of built-in resolver Unix sockets, `loopback = "tree"`, CI
+marker stripping, the 15-row false-silent corpus, independent workflow
+acceptance with path witnesses and server-coverage guards, soak
+`--summary-interval` summaries, and a read-only-by-default stdio MCP server
+are implemented. Optional namespace+smoltcp sink and packaging remain planned.
+Do not describe unbuilt features as working.
 
 ## Layout and seams (planned)
 

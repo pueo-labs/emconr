@@ -8,13 +8,15 @@ declare. Nothing leaves the machine. No root. One static binary.
 
 > **Status: early development (pre-release).** `seccomp` mode, unprivileged
 > in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `record`,
-> `diff`, `explain`, `demo`), `EGRESS.toml` v1, receipt v1, `--intoto`
+> `diff`, `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt v1, `--intoto`
 > wrapping and CI signing docs, in-supervisor DNS answering (with
-> source-address rewrite), TLS SNI and HTTP `Host` capture, default refusal of built-in delegating resolver Unix sockets,
-> `loopback = "tree"`, CI marker stripping, the 15-row false-silent corpus,
-> and independent workflow acceptance with path witnesses and server-coverage
-> guards are implemented. Soak mode, the MCP server, and the optional
-> namespace+smoltcp sink remain planned. No release exists yet.
+> source-address rewrite), TLS SNI and HTTP `Host` capture, default refusal of
+> built-in delegating resolver Unix sockets, `loopback = "tree"`, CI marker
+> stripping, the 15-row false-silent corpus, independent workflow acceptance
+> with path witnesses and server-coverage guards, soak `--summary-interval`
+> summaries, and a read-only-by-default stdio MCP server are implemented. The
+> optional namespace+smoltcp sink and packaging remain planned. No release
+> exists yet.
 
 ```text
 $ emconr run -- ./myapp sync                       # planned

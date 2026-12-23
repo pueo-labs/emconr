@@ -111,6 +111,7 @@ pub struct RunConfig {
     pub inject_unknown_fd_fault: bool,
     pub capture_stdout: bool,
     pub forward_stdout: bool,
+    pub summary_interval: Option<Duration>,
 }
 
 pub struct RunOutput {
@@ -359,6 +360,7 @@ pub(crate) fn run_with_spawned(
     let mut timed_out = false;
     let mut sent_term = false;
     let deadline = started + cfg.duration;
+    let mut next_summary = cfg.summary_interval.map(|d| started + d);
 
     loop {
         if subject_exit.is_none() {
@@ -371,6 +373,21 @@ pub(crate) fn run_with_spawned(
         }
 
         let now = Instant::now();
+        if let (Some(interval), Some(next)) = (cfg.summary_interval, next_summary)
+            && now >= next
+        {
+            if let Ok(log) = event_log.lock() {
+                let (total, non_local, distinct) = log.summary_counts();
+                eprintln!(
+                    "emconr soak: elapsed={}s events={} non_local={} distinct_targets={}",
+                    now.saturating_duration_since(started).as_secs(),
+                    total,
+                    non_local,
+                    distinct
+                );
+            }
+            next_summary = Some(now + interval);
+        }
         if subject_exit.is_none() && now >= deadline {
             timed_out = true;
             if !sent_term {

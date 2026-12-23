@@ -22,6 +22,7 @@ fn run_with_mode(argv: Vec<String>, mode: RunMode) -> (emconr::supervise::RunOut
         inject_unknown_fd_fault: false,
         capture_stdout: false,
         forward_stdout: true,
+        summary_interval: None,
     };
     let t0 = Instant::now();
     let out = run_command(&cfg).expect("supervisor run should succeed");

@@ -23,6 +23,7 @@
         "loopback": { "enum": ["tree", "allow", "deny"] },
         "unix": { "enum": ["allow", "record", "deny"] },
         "duration": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+        "summary_interval": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
         "mode": { "enum": ["seccomp", "sink", "both"] },
         "strip_ci_env": { "type": "boolean" }
       }
@@ -74,6 +75,7 @@
           },
           "expect": { "enum": ["silent", "declared"] },
           "duration": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+          "summary_interval": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
           "mode": { "enum": ["seccomp", "sink", "both"] },
           "workflow": {
             "type": "object",
