@@ -1,6 +1,6 @@
 # Use cases
 
-Status: planned. These describe intended use. Bracketed numbers point to
+Status: current (implemented CLI). Bracketed numbers point to
 [references.md](references.md). Naming a project here is not a claim that it
 misbehaves; the point is that each one documents a network feature or an
 off switch that someone may want to check on their own machine.
@@ -13,7 +13,7 @@ dependency telemetry only by running strace [50]. With emconr, a project adds
 an `EGRESS.toml` with `expect = "silent"` scenarios and one CI step:
 
 ```text
-emconr check    # planned; exit 1 on undeclared egress, 2 on inconclusive
+emconr check    # exit 1 on undeclared egress or failed workflow, 2 on inconclusive
 ```
 
 The receipt becomes a build artifact. The check runs at the syscall level, so
