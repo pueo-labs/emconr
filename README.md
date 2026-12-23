@@ -11,8 +11,9 @@ declare. Nothing leaves the machine. No root. One static binary.
 > `demo`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor DNS
 > answering (with source-address rewrite), TLS SNI and HTTP `Host` capture,
 > default refusal of built-in delegating resolver Unix sockets,
-> `loopback = "tree"`, CI marker stripping, and the 15-row false-silent corpus
-> are implemented. Soak mode, the MCP server, and the optional
+> `loopback = "tree"`, CI marker stripping, the 15-row false-silent corpus,
+> and independent workflow acceptance with path witnesses and server-coverage
+> guards are implemented. Soak mode, the MCP server, and the optional
 > namespace+smoltcp sink remain planned. No release exists yet.
 
 ```text

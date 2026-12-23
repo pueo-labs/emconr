@@ -21,6 +21,10 @@ name = "offline-default"
 run = ["./target/release/myapp", "sync", "--dry-run"]
 expect = "silent"
 
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "sync complete"
+
 [[scenario]]
 name = "update-check"
 run = ["./target/release/myapp", "--check-updates"]

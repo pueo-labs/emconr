@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::event::{Event, EventKind};
 use super::is_fallback_resolver_socket;
-use super::manifest::{Expect, Manifest, parse_ip_str};
+use super::manifest::{Expect, Manifest, WorkflowExpect, parse_ip_str};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +39,231 @@ impl Verdict {
 pub enum ProcessCoverage {
     FullTree,
     ClientOnly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStatus {
+    Passed,
+    Failed,
+    #[default]
+    NotAsserted,
+}
+
+impl WorkflowStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkflowStatus::Passed => "passed",
+            WorkflowStatus::Failed => "failed",
+            WorkflowStatus::NotAsserted => "not_asserted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathExercised {
+    Intended,
+    Fallback,
+    Absent,
+    #[default]
+    NotAsserted,
+}
+
+impl PathExercised {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PathExercised::Intended => "intended",
+            PathExercised::Fallback => "fallback",
+            PathExercised::Absent => "absent",
+            PathExercised::NotAsserted => "not_asserted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowResult {
+    pub status: WorkflowStatus,
+    pub path_exercised: PathExercised,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub witness: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged_verified: Option<bool>,
+    pub server_coverage_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_coverage_met: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl WorkflowResult {
+    pub fn not_asserted() -> Self {
+        Self {
+            status: WorkflowStatus::NotAsserted,
+            path_exercised: PathExercised::NotAsserted,
+            witness: None,
+            unchanged_verified: None,
+            server_coverage_required: false,
+            server_coverage_met: None,
+            reason: None,
+        }
+    }
+}
+
+impl Default for WorkflowResult {
+    fn default() -> Self {
+        Self::not_asserted()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowObservations {
+    pub subject_exit: Option<i32>,
+    pub timed_out: bool,
+    pub stdout_witness_matched: bool,
+    pub stdout_fallback_matched: bool,
+    pub witness_file_sha256: Option<String>,
+    pub unchanged_results: Vec<(String, bool)>,
+    pub process_coverage: ProcessCoverage,
+    pub tree_loopback_listeners: usize,
+    pub coverage_healthy: bool,
+}
+
+/// Evaluates workflow acceptance independently from the network observation
+/// verdict. Never inspects or stores raw stdout payload bytes.
+pub fn evaluate_workflow(
+    expect: Option<&WorkflowExpect>,
+    obs: &WorkflowObservations,
+) -> WorkflowResult {
+    let Some(wf) = expect else {
+        return WorkflowResult::not_asserted();
+    };
+
+    let mut reasons = Vec::new();
+    let mut witnesses = Vec::new();
+    let mut fallback_detected = false;
+
+    if let Some(codes) = &wf.expect_exit {
+        let matched = obs.subject_exit.is_some_and(|c| codes.contains(&c));
+        if !matched {
+            reasons.push(format!(
+                "subject exit {:?} did not match expected {:?}",
+                obs.subject_exit, codes
+            ));
+        }
+    }
+
+    if wf.witness_file.is_some() {
+        match &obs.witness_file_sha256 {
+            Some(sha) => {
+                let short: String = sha.chars().take(12).collect();
+                witnesses.push(format!("file_present:{short}"));
+            }
+            None => {
+                reasons.push("witness file missing or empty".to_string());
+            }
+        }
+    }
+
+    if wf.fallback_stdout.is_some() && obs.stdout_fallback_matched && !obs.stdout_witness_matched {
+        fallback_detected = true;
+        witnesses.push("stdout_fallback_matched".to_string());
+        reasons.push("alternate fallback path exercised instead of intended path".to_string());
+    }
+
+    if wf.witness_stdout.is_some() {
+        if obs.stdout_witness_matched {
+            witnesses.push("stdout_witness_matched".to_string());
+        } else if !fallback_detected {
+            reasons.push("intended stdout witness was not observed".to_string());
+        }
+    }
+
+    let unchanged_verified = if wf.unchanged_files.is_empty() {
+        None
+    } else {
+        let mut all_ok = !obs.unchanged_results.is_empty()
+            && obs.unchanged_results.len() == wf.unchanged_files.len();
+        for (path, ok) in &obs.unchanged_results {
+            if !ok {
+                all_ok = false;
+                reasons.push(format!("unchanged file missing or modified: {path}"));
+            }
+        }
+        if obs.unchanged_results.len() != wf.unchanged_files.len() {
+            reasons.push("unchanged file verification set was incomplete".to_string());
+        }
+        Some(all_ok)
+    };
+
+    let server_coverage_met = if wf.require_server_coverage {
+        if !obs.coverage_healthy {
+            reasons.push(
+                "scenario requires server coverage, but harness coverage is incomplete".to_string(),
+            );
+            Some(false)
+        } else if obs.process_coverage == ProcessCoverage::ClientOnly {
+            reasons.push(
+                "scenario requires server coverage, but only client_only coverage was observed (outside-tree loopback listener)"
+                    .to_string(),
+            );
+            Some(false)
+        } else if obs.tree_loopback_listeners == 0 {
+            reasons.push(
+                "scenario requires server coverage, but no listener was started inside the observed subject tree"
+                    .to_string(),
+            );
+            Some(false)
+        } else {
+            witnesses.push("tree_listener_observed".to_string());
+            Some(true)
+        }
+    } else {
+        None
+    };
+
+    let (status, path_exercised) = if fallback_detected {
+        (WorkflowStatus::Failed, PathExercised::Fallback)
+    } else if reasons.is_empty() {
+        (WorkflowStatus::Passed, PathExercised::Intended)
+    } else {
+        (WorkflowStatus::Failed, PathExercised::Absent)
+    };
+
+    WorkflowResult {
+        status,
+        path_exercised,
+        witness: if witnesses.is_empty() {
+            None
+        } else {
+            Some(witnesses.join(", "))
+        },
+        unchanged_verified,
+        server_coverage_required: wf.require_server_coverage,
+        server_coverage_met,
+        reason: if reasons.is_empty() {
+            None
+        } else {
+            Some(reasons.join("; "))
+        },
+    }
+}
+
+/// Combined CI exit code across network observation and workflow acceptance.
+/// Incomplete harness coverage (`inconclusive`) always exits 2 even if the
+/// workflow acceptance predicate passed.
+pub fn combined_exit_code(verdict: Verdict, workflow: &WorkflowResult) -> i32 {
+    match verdict {
+        Verdict::Inconclusive => 2,
+        Verdict::UndeclaredEgress => 1,
+        Verdict::Silent | Verdict::MatchesDeclared => {
+            if workflow.status == WorkflowStatus::Failed {
+                1
+            } else {
+                0
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

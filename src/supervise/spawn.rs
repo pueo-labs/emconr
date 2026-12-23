@@ -23,6 +23,7 @@ pub struct SpawnedSubject {
     pub listener_fd: OwnedFd,
     pub wait_killable_recv: bool,
     pub resolved_exe: PathBuf,
+    pub stdout_rd: Option<OwnedFd>,
 }
 
 /// Resolves an executable path using `PATH` if it contains no `/`.
@@ -107,6 +108,7 @@ pub fn spawn_under_seccomp(
     argv: &[String],
     env_pairs: &[(String, String)],
     filter: &[sock_filter],
+    capture_stdout: bool,
 ) -> io::Result<SpawnedSubject> {
     if argv.is_empty() || argv[0].is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
@@ -158,10 +160,17 @@ pub fn spawn_under_seccomp(
     let (ready_rd, ready_wr) = make_cloexec_pipe()?;
     let (go_rd, go_wr) = make_cloexec_pipe()?;
     let (exec_err_rd, exec_err_wr) = make_cloexec_pipe()?;
+    let (stdout_rd, stdout_wr) = if capture_stdout {
+        let (r, w) = make_cloexec_pipe()?;
+        (Some(r), Some(w))
+    } else {
+        (None, None)
+    };
 
     let ready_wr_raw = ready_wr.as_raw_fd();
     let go_rd_raw = go_rd.as_raw_fd();
     let exec_err_wr_raw = exec_err_wr.as_raw_fd();
+    let stdout_wr_raw = stdout_wr.as_ref().map_or(-1, AsRawFd::as_raw_fd);
 
     // SAFETY: Pre-fork allocations are done. The child branch calls only
     // async-signal-safe libc functions and exits via execve or _exit.
@@ -175,6 +184,17 @@ pub fn spawn_under_seccomp(
         // SAFETY: Setting own process group before exec so timeouts can signal -pid.
         unsafe {
             let _ = libc::setpgid(0, 0);
+        }
+        if stdout_wr_raw >= 0 {
+            // SAFETY: Redirecting child stdout onto the fresh pipe write end; dup2
+            // clears O_CLOEXEC on STDOUT_FILENO so execve keeps the pipe open.
+            if unsafe { libc::dup2(stdout_wr_raw, libc::STDOUT_FILENO) } < 0 {
+                // SAFETY: Reading thread-local errno and exiting child with _exit.
+                let err = unsafe { *libc::__errno_location() };
+                write_raw_errno(exec_err_wr_raw, err);
+                // SAFETY: Async-signal-safe immediate termination after dup2 failure.
+                unsafe { libc::_exit(126) };
+            }
         }
         // Close all inherited descriptors >= 3 except the three child sync pipe ends.
         for fd in 3..max_fd {
@@ -282,6 +302,7 @@ pub fn spawn_under_seccomp(
     drop(ready_wr);
     drop(go_rd);
     drop(exec_err_wr);
+    drop(stdout_wr);
 
     let child_pid = pid as u32;
     let mut ready_msg = [0u8; 5];
@@ -339,6 +360,7 @@ pub fn spawn_under_seccomp(
         listener_fd,
         wait_killable_recv,
         resolved_exe,
+        stdout_rd,
     })
 }
 

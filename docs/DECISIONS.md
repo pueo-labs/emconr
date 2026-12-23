@@ -83,3 +83,17 @@ saying so. Bracketed numbers point to [references.md](references.md).
     TCP listener that extracts TLS SNI and HTTP `Host` without root or user
     namespaces. UDP port 443 is refused with `ECONNREFUSED` and recorded by
     fake-IP name.
+20. **Separate workflow acceptance from network observation in receipt v1.**
+    `EGRESS.toml` scenarios accept an optional `[scenario.workflow]` predicate
+    (`expect_exit`, `witness_file`, `witness_stdout`, `fallback_stdout`,
+    `unchanged_files`, `require_server_coverage`) evaluated into a separate
+    `receipt.workflow` block (`status`, `path_exercised`, `witness`,
+    `unchanged_verified`, `server_coverage_required`, `server_coverage_met`,
+    `reason`). Network observation (`receipt.verdict`) is never altered by
+    workflow outcome; observation-only scenarios stay valid with
+    `workflow.status = "not_asserted"`. Under `emconr check`, a failing
+    workflow exits 1 and `inconclusive` coverage always exits 2 even when the
+    workflow passed. Stdout witness matching runs in memory (bounded to 1 MiB)
+    and never stores raw stdout or witness file contents. Reconciles `silent`
+    across docs as no non-local egress attempts in the observed process tree
+    (allowed local IPC excluded; no host-wide claim).

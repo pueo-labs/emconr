@@ -113,15 +113,17 @@ to catch timed beacons. Some tools report usage periodically [51] [53].
 
 | Verdict | Meaning | Exit |
 | --- | --- | --- |
-| `silent` | No non-local egress attempts. | 0 |
+| `silent` | No non-local egress attempts (including DNS queries, loopback port 53, refused delegating resolver sockets, outside-tree loopback, and non-loopback listens). Allowed local IPC (tree-owned loopback and non-delegating local Unix sockets) does not break `silent`. Describes this observed run only, with no host-wide claim. | 0 |
 | `matches_declared` | Attempts seen, all allowed by `EGRESS.toml`. | 0 |
 | `undeclared_egress` | At least one attempt not allowed. | 1 |
-| `inconclusive` | The harness could not show it was active (filter missing, canary not observed, sink unavailable when required). | 2 |
+| `inconclusive` | The harness could not show it was active (filter missing, canary not observed, sink unavailable when required, supervisor fault). Never passes even when workflow acceptance succeeds. | 2 |
 | (usage error) | Bad arguments or an invalid `EGRESS.toml`. | 3 |
 
 The subject program's own exit status is recorded but does not change the
-verdict. Programs often fail when they cannot reach the network, and that is
-expected.
+network observation `verdict`. Programs often fail when they cannot reach the
+network, and that is expected. When a scenario defines `[scenario.workflow]`,
+workflow acceptance is evaluated independently in `receipt.workflow`; a failed
+workflow exits 1 in `emconr check` while preserving valid network evidence.
 
 ## CLI
 

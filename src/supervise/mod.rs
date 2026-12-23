@@ -109,6 +109,8 @@ pub struct RunConfig {
     pub run_canary: bool,
     pub inject_handler_panic: bool,
     pub inject_unknown_fd_fault: bool,
+    pub capture_stdout: bool,
+    pub forward_stdout: bool,
 }
 
 pub struct RunOutput {
@@ -122,6 +124,8 @@ pub struct RunOutput {
     pub duration_ms: u64,
     pub names_set: Vec<String>,
     pub names_removed: Vec<String>,
+    pub captured_stdout: Option<Vec<u8>>,
+    pub tree_loopback_listeners: usize,
 }
 
 #[derive(Clone)]
@@ -241,6 +245,8 @@ fn build_child_env(
 
 /// Runs a command under emconr's seccomp user-notification supervisor.
 pub fn run_command(cfg: &RunConfig) -> io::Result<RunOutput> {
+    const STDOUT_CAPTURE_CAP: usize = 1024 * 1024;
+
     let (canary_ok, io_uring_ok) = if cfg.run_canary {
         let (c, u, _detail) = canary::verify_canary();
         (c, u)
@@ -251,8 +257,38 @@ pub fn run_command(cfg: &RunConfig) -> io::Result<RunOutput> {
     let strip_ci = !cfg.keep_ci_env && cfg.manifest.defaults.strip_ci_env;
     let (env_pairs, names_set, names_removed) = build_child_env(&cfg.env_overrides, strip_ci);
     let filter = build_filter();
-    let spawned = spawn_under_seccomp(&cfg.argv, &env_pairs, &filter)?;
-    run_with_spawned(
+    let spawned = spawn_under_seccomp(&cfg.argv, &env_pairs, &filter, cfg.capture_stdout)?;
+    let forward_stdout = cfg.forward_stdout;
+    let stdout_handle = spawned.stdout_rd.map(|rd| {
+        thread::spawn(move || -> Vec<u8> {
+            use std::io::{Read, Write};
+            let mut file = std::fs::File::from(rd);
+            let mut captured = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if forward_stdout {
+                            let mut out = io::stdout();
+                            let _ = out.write_all(&buf[..n]);
+                            let _ = out.flush();
+                        }
+                        let rem = STDOUT_CAPTURE_CAP.saturating_sub(captured.len());
+                        if rem > 0 {
+                            let take = n.min(rem);
+                            captured.extend_from_slice(&buf[..take]);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            captured
+        })
+    });
+
+    let mut result = run_with_spawned(
         cfg,
         spawned.pid,
         spawned.listener_fd,
@@ -261,7 +297,14 @@ pub fn run_command(cfg: &RunConfig) -> io::Result<RunOutput> {
         io_uring_ok,
         names_set,
         names_removed,
-    )
+    );
+    if let Some(handle) = stdout_handle {
+        let captured = handle.join().unwrap_or_default();
+        if let Ok(ref mut out) = result {
+            out.captured_stdout = Some(captured);
+        }
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -506,6 +549,9 @@ pub(crate) fn run_with_spawned(
         vec!["seccomp".to_string()]
     };
 
+    let tree_loopback_listeners =
+        state.tree_loopback_tcp_ports.len() + state.tree_loopback_udp_ports.len();
+
     Ok(RunOutput {
         resolved_exe,
         events,
@@ -517,6 +563,8 @@ pub(crate) fn run_with_spawned(
         duration_ms: started.elapsed().as_millis() as u64,
         names_set,
         names_removed,
+        captured_stdout: None,
+        tree_loopback_listeners,
     })
 }
 

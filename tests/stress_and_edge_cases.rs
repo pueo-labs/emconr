@@ -37,6 +37,8 @@ fn concurrent_32_thread_dns_lookups_complete_without_deadlock() {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     let t0 = Instant::now();
     let out = run_command(&cfg).expect("32-thread DNS run should succeed");
@@ -92,6 +94,8 @@ fn ipv6_dns_and_ipv6_tcp_sink_work() {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     let out = run_command(&cfg).expect("IPv6 sink run should succeed");
     assert_eq!(out.subject_exit, Some(0), "events: {:?}", out.events);
@@ -221,6 +225,8 @@ fn large_loopback_tcp_send_over_64k_succeeds_under_tree_policy() {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: true,
     };
     let out = run_command(&cfg).expect("large loopback send should succeed");
     assert_eq!(out.subject_exit, Some(0), "events: {:?}", out.events);

@@ -6,14 +6,17 @@ pub mod verdict;
 pub use event::{DstAddr, Event, EventAction, EventKind, FakeIpMapping};
 pub use manifest::{
     AllowRule, Cidr, DefaultsConfig, Expect, LoopbackPolicy, Manifest, ManifestError, Proto,
-    RunMode, Scenario, SubjectConfig, UnixPolicy, parse_duration,
+    RunMode, Scenario, SubjectConfig, UnixPolicy, WorkflowExpect, parse_duration,
 };
 pub use receipt::{
     ArgvField, EMCONR_PREDICATE_TYPE_V1, EnvironmentInfo, INTOTO_STATEMENT_V1, InTotoStatement,
     InTotoSubject, ManifestInfo, RECEIPT_SCHEMA_V1, Receipt, RunInfo, SubjectInfo, SummaryInfo,
     ToolInfo, sha256_bytes, sha256_file,
 };
-pub use verdict::{Coverage, ProcessCoverage, Verdict, VerdictEvaluation, evaluate_verdict};
+pub use verdict::{
+    Coverage, PathExercised, ProcessCoverage, Verdict, VerdictEvaluation, WorkflowObservations,
+    WorkflowResult, WorkflowStatus, combined_exit_code, evaluate_verdict, evaluate_workflow,
+};
 
 /// Built-in delegating resolver and forwarding Unix sockets that are refused
 /// and recorded by default even when `defaults.unix = "allow"`.

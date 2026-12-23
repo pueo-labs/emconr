@@ -50,6 +50,11 @@
     "declared_used": []
   },
   "verdict": "undeclared_egress",
+  "workflow": {
+    "status": "not_asserted",
+    "path_exercised": "not_asserted",
+    "server_coverage_required": false
+  },
   "limits": [
     "covers code paths exercised during 60s",
     "beacons firing after the scenario ends are not observed",

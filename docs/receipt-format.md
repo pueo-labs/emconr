@@ -94,8 +94,17 @@ bytes.
   `bytes`, and `tree_owned`.
 - `fake_ip_map`: name-to-fake-IPv4 (`198.18.0.0/15`) mappings allocated during
   `sink` and `both` runs (omitted when empty).
-- `verdict`: `silent`, `matches_declared`, `undeclared_egress`, or
-  `inconclusive`.
+- `verdict`: `silent` (no non-local egress attempts in this run; allowed local
+  IPC such as tree-owned loopback and non-delegating local Unix sockets does
+  not break `silent`, and no host-wide claim is made), `matches_declared`,
+  `undeclared_egress`, or `inconclusive`.
+- `workflow`: independent workflow acceptance result (`status`: `passed`,
+  `failed`, or `not_asserted`; `path_exercised`: `intended`, `fallback`,
+  `absent`, or `not_asserted`; optional `witness`, `unchanged_verified`,
+  `server_coverage_required`, optional `server_coverage_met`, and optional
+  `reason`). Raw stdout bytes and witness file contents are never recorded.
+  Workflow failure never alters `verdict`, and `inconclusive` coverage always
+  exits 2 even if `workflow.status` is `passed`.
 - `limits`: plain-language statements of what the run did not cover,
   including the built-in resolver Unix sockets refused by default.
 

@@ -8,7 +8,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use emconr::model::{
     ArgvField, BUILTIN_REFUSED_RESOLVER_SOCKETS, EnvironmentInfo, Expect, Manifest, ManifestInfo,
     RECEIPT_SCHEMA_V1, Receipt, RunInfo, RunMode, SubjectInfo, SummaryInfo, ToolInfo,
-    evaluate_verdict, parse_duration, receipt::rfc3339_now_utc, sha256_bytes, sha256_file,
+    WorkflowExpect, WorkflowObservations, WorkflowResult, combined_exit_code, evaluate_verdict,
+    evaluate_workflow, parse_duration, receipt::rfc3339_now_utc, sha256_bytes, sha256_file,
 };
 use emconr::report::{
     format_doctor_text, format_explain_event, format_receipt_text, should_use_color,
@@ -270,6 +271,8 @@ fn cmd_demo(json: bool) -> i32 {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: !json,
     };
     match execute_and_build_receipt(
         &cfg,
@@ -277,6 +280,7 @@ fn cmd_demo(json: bool) -> i32 {
         None,
         None,
         Expect::Silent,
+        None,
         false,
         "10s",
     ) {
@@ -349,6 +353,8 @@ fn cmd_run(args: RunArgs) -> i32 {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
+        capture_stdout: false,
+        forward_stdout: !args.json,
     };
 
     let receipt = match execute_and_build_receipt(
@@ -357,6 +363,7 @@ fn cmd_run(args: RunArgs) -> i32 {
         manifest_info,
         None,
         args.expect,
+        None,
         args.keep_argv,
         &dur_str,
     ) {
@@ -459,6 +466,11 @@ fn cmd_check(
                 return 3;
             }
         };
+        let capture_stdout = json
+            || sc
+                .workflow
+                .as_ref()
+                .is_some_and(|w| w.witness_stdout.is_some() || w.fallback_stdout.is_some());
         let cfg = RunConfig {
             argv: sc.run.clone(),
             env_overrides: sc.env.clone(),
@@ -470,6 +482,8 @@ fn cmd_check(
             run_canary: true,
             inject_handler_panic: false,
             inject_unknown_fd_fault: false,
+            capture_stdout,
+            forward_stdout: !json,
         };
         let receipt = match execute_and_build_receipt(
             &cfg,
@@ -477,6 +491,7 @@ fn cmd_check(
             Some(manifest_info.clone()),
             manifest.subject.name.clone(),
             sc.expect,
+            sc.workflow.as_ref(),
             keep_argv,
             dur_str,
         ) {
@@ -492,7 +507,7 @@ fn cmd_check(
                 let _ = std::fs::write(&file, s);
             }
         }
-        let code = receipt.verdict.exit_code();
+        let code = combined_exit_code(receipt.verdict, &receipt.workflow);
         if code == 2 || (code == 1 && worst_code == 0) {
             worst_code = code;
         }
@@ -515,15 +530,26 @@ fn cmd_check(
     worst_code
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_and_build_receipt(
     cfg: &RunConfig,
     scenario: Option<String>,
     manifest_info: Option<ManifestInfo>,
     subject_name: Option<String>,
     expect: Expect,
+    workflow_expect: Option<&WorkflowExpect>,
     keep_argv: bool,
     dur_str: &str,
 ) -> std::io::Result<Receipt> {
+    let pre_hashes: Vec<(String, Option<String>)> = match workflow_expect {
+        Some(wf) => wf
+            .unchanged_files
+            .iter()
+            .map(|p| (p.clone(), sha256_file(Path::new(p)).ok()))
+            .collect(),
+        None => Vec::new(),
+    };
+
     let out = run_command(cfg)?;
     let sink_required = matches!(cfg.mode, RunMode::Sink | RunMode::Both);
     let eval = evaluate_verdict(
@@ -533,6 +559,52 @@ fn execute_and_build_receipt(
         expect,
         sink_required,
     );
+    let workflow = match workflow_expect {
+        Some(wf) => {
+            let stdout_text = out
+                .captured_stdout
+                .as_deref()
+                .map(String::from_utf8_lossy)
+                .unwrap_or_default();
+            let stdout_witness_matched = wf
+                .witness_stdout
+                .as_deref()
+                .is_some_and(|needle| stdout_text.contains(needle));
+            let stdout_fallback_matched = wf
+                .fallback_stdout
+                .as_deref()
+                .is_some_and(|needle| stdout_text.contains(needle));
+            let witness_file_sha256 = wf.witness_file.as_deref().and_then(|p| {
+                let path = Path::new(p);
+                let meta = std::fs::metadata(path).ok()?;
+                if !meta.is_file() || meta.len() == 0 {
+                    return None;
+                }
+                sha256_file(path).ok()
+            });
+            let unchanged_results = pre_hashes
+                .iter()
+                .map(|(p, before)| {
+                    let after = sha256_file(Path::new(p)).ok();
+                    let ok = before.is_some() && before == &after;
+                    (p.clone(), ok)
+                })
+                .collect();
+            let obs = WorkflowObservations {
+                subject_exit: out.subject_exit,
+                timed_out: out.timed_out,
+                stdout_witness_matched,
+                stdout_fallback_matched,
+                witness_file_sha256,
+                unchanged_results,
+                process_coverage: eval.process_coverage,
+                tree_loopback_listeners: out.tree_loopback_listeners,
+                coverage_healthy: out.coverage.is_healthy(sink_required),
+            };
+            evaluate_workflow(Some(wf), &obs)
+        }
+        None => WorkflowResult::not_asserted(),
+    };
     let exe_sha = sha256_file(&out.resolved_exe).unwrap_or_else(|_| "unknown".to_string());
 
     let mut limits = vec![
@@ -548,6 +620,11 @@ fn execute_and_build_receipt(
         limits.push(
             "seccomp mode: names seen from DNS queries; connections recorded by address"
                 .to_string(),
+        );
+    }
+    if workflow_expect.is_none() {
+        limits.push(
+            "workflow acceptance not asserted for this scenario (observation-only)".to_string(),
         );
     }
 
@@ -593,6 +670,7 @@ fn execute_and_build_receipt(
             declared_used: eval.declared_used,
         },
         verdict: eval.verdict,
+        workflow,
         limits,
     })
 }

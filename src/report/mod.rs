@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 
-use crate::model::{EventKind, Receipt, Verdict};
+use crate::model::{EventKind, Receipt, Verdict, WorkflowStatus};
 use crate::supervise::doctor::DoctorReport;
 
 pub fn should_use_color() -> bool {
@@ -84,6 +84,30 @@ pub fn format_receipt_text(receipt: &Receipt, use_color: bool) -> String {
             crate::model::ProcessCoverage::ClientOnly => "client_only",
         }
     ));
+    if receipt.workflow.status != WorkflowStatus::NotAsserted {
+        let wf_color = match receipt.workflow.status {
+            WorkflowStatus::Passed => green,
+            WorkflowStatus::Failed => red,
+            WorkflowStatus::NotAsserted => dim,
+        };
+        let mut extra = String::new();
+        if receipt.workflow.server_coverage_required {
+            let met = match receipt.workflow.server_coverage_met {
+                Some(true) => "met",
+                Some(false) => "not_met",
+                None => "unknown",
+            };
+            extra.push_str(&format!("  server_coverage: {met}"));
+        }
+        if let Some(reason) = &receipt.workflow.reason {
+            extra.push_str(&format!("  reason: {reason}"));
+        }
+        out.push_str(&format!(
+            "  workflow: {wf_color}{}{reset}  path: {}{extra}\n",
+            receipt.workflow.status.as_str(),
+            receipt.workflow.path_exercised.as_str(),
+        ));
+    }
     if !receipt.environment.names_removed.is_empty() {
         out.push_str(&format!(
             "  {dim}ci markers removed: {}{reset}\n",
