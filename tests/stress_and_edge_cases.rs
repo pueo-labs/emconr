@@ -66,6 +66,10 @@ fn concurrent_32_thread_dns_lookups_complete_without_deadlock() {
 
 #[test]
 fn ipv6_dns_and_ipv6_tcp_sink_work() {
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("SKIP: IPv6 loopback unavailable on this host");
+        return;
+    }
     let code = concat!(
         "import socket\n",
         "q = b'\\x77\\x88\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00'\n",

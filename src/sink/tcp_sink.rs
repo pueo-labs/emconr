@@ -26,7 +26,7 @@ pub struct SinkConnMeta {
 
 pub struct TcpSink {
     pub v4_addr: SocketAddr,
-    pub v6_addr: SocketAddr,
+    pub v6_addr: Option<SocketAddr>,
     conn_map: Arc<Mutex<HashMap<SocketAddr, SinkConnMeta>>>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
@@ -43,9 +43,23 @@ impl TcpSink {
         let v4_addr = v4.local_addr()?;
         v4.set_nonblocking(true)?;
 
-        let v6 = TcpListener::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0))?;
-        let v6_addr = v6.local_addr()?;
-        v6.set_nonblocking(true)?;
+        let (v6, v6_addr) =
+            match TcpListener::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0)) {
+                Ok(listener) => {
+                    let addr = listener.local_addr()?;
+                    listener.set_nonblocking(true)?;
+                    (Some(listener), Some(addr))
+                }
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EADDRNOTAVAIL | libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)
+                    ) =>
+                {
+                    (None, None)
+                }
+                Err(e) => return Err(e),
+            };
 
         let conn_map: Arc<Mutex<HashMap<SocketAddr, SinkConnMeta>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -53,7 +67,7 @@ impl TcpSink {
         let handlers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
         let mut threads = Vec::new();
-        for listener in [v4, v6] {
+        for listener in std::iter::once(v4).chain(v6) {
             let cmap = Arc::clone(&conn_map);
             let log = Arc::clone(&event_log);
             let stop_flag = Arc::clone(&stop);
@@ -74,8 +88,10 @@ impl TcpSink {
     }
 
     pub fn addr_for_domain(&self, domain: libc::c_int) -> SocketAddr {
-        if domain == libc::AF_INET6 {
-            self.v6_addr
+        if domain == libc::AF_INET6
+            && let Some(addr) = self.v6_addr
+        {
+            addr
         } else {
             self.v4_addr
         }

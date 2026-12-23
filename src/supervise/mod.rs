@@ -330,13 +330,28 @@ pub(crate) fn run_with_spawned(
         } else {
             DnsResponderMode::RefuseNxdomain
         };
-        Some(DnsResponder::start(rmode, Arc::clone(&event_log))?)
+        match DnsResponder::start(rmode, Arc::clone(&event_log)) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                spawn::kill_and_reap(child_pid);
+                return Err(e);
+            }
+        }
     } else {
         None
     };
 
     let tcp_sink = if sink_enabled {
-        Some(TcpSink::start(Arc::clone(&event_log))?)
+        match TcpSink::start(Arc::clone(&event_log)) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                if let Some(r) = dns_responder {
+                    let _ = r.shutdown();
+                }
+                spawn::kill_and_reap(child_pid);
+                return Err(e);
+            }
+        }
     } else {
         None
     };
