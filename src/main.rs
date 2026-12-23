@@ -282,7 +282,13 @@ fn cmd_demo(json: bool) -> i32 {
     ) {
         Ok(receipt) => {
             if json {
-                println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+                match serde_json::to_string_pretty(&receipt) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("emconr: failed to serialize receipt: {e}");
+                        return 2;
+                    }
+                }
             } else {
                 print!("{}", format_receipt_text(&receipt, should_use_color()));
                 println!("(demo uses a synthetic documentation address 203.0.113.42:443)");
@@ -498,7 +504,13 @@ fn cmd_check(
         }
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&all_receipts).unwrap());
+        match serde_json::to_string_pretty(&all_receipts) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("emconr: failed to serialize receipts: {e}");
+                return 2;
+            }
+        }
     }
     worst_code
 }

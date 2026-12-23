@@ -1,6 +1,6 @@
 # EGRESS.toml
 
-Status: planned format, version 1. Nothing parses it yet.
+Status: implemented format, version 1 (parsed by `emconr run` and `emconr check`).
 
 `EGRESS.toml` lives at the repository root. It says which destinations a
 program may try to reach, why, and which scenarios CI should run. It is meant
