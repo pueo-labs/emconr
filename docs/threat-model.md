@@ -1,6 +1,6 @@
 # Threat model and limits
 
-Status: planned design. Bracketed numbers point to
+Status: current (implemented). Bracketed numbers point to
 [references.md](references.md).
 
 ## What emconr is for
@@ -123,8 +123,11 @@ attempts (with `dns_name` unset) rather than dropping them.
   which is how emconr is laid out; stricter Yama modes block it [74]. Some
   container policies may also block it. `emconr doctor` and the built-in
   canary detect this, and the verdict becomes `inconclusive`.
-- Sink mode needs capabilities inside an unprivileged user namespace, which
-  Ubuntu 24.04 denies by default to unconfined programs [12] [13].
+- The default unprivileged in-supervisor `sink` mode does not need user
+  namespaces or `/dev/net/tun`, so it works under Ubuntu 24.04 AppArmor
+  defaults [12] [13]. The optional deferred namespace+smoltcp backend would
+  need capabilities inside an unprivileged user namespace, which Ubuntu 24.04
+  denies by default to unconfined programs [12] [13].
 
 ## False-silent corpus
 

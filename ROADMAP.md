@@ -26,7 +26,9 @@ receipt, needs no root, and nothing leaves the machine.
   (`tests/record_and_diff.rs`), `EGRESS.toml` parser, receipt v1 JSON writer,
   `--intoto` Statement wrapper, CI adoption/signing guide
   (`docs/ci-adoption.md`), soak `--summary-interval` stderr summaries, and
-  read-only-by-default stdio MCP server (`emconr mcp [--allow-run]`).
+  read-only-by-default stdio MCP server (`emconr mcp [--allow-run]`), and
+  IPv4-only fallback in the DNS responder and TCP sink.
+- Self-hosted CI runs natively on Linux x86_64 and ARM64.
 - Optional namespace+smoltcp sink and packaging remain planned.
 - No release exists yet.
 
@@ -63,7 +65,7 @@ README status in the same change.
 
 ### 4. Demo
 - [x] `emconr demo` with a bundled noisy fixture.
-- [ ] A recorded terminal session for the README.
+- [x] A recorded terminal session for the README.
 
 ### 5. DNS names, Unix sockets, io_uring
 - [x] In-supervisor DNS responder with source-address rewrite (`NXDOMAIN` in

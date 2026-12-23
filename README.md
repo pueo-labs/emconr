@@ -2,8 +2,8 @@
 
 **Your README says "no telemetry." Prove it on every commit.**
 
-emconr will run a program with the network unplugged but pretending to work,
-record every host it tries to reach, and fail CI on anything you did not
+emconr runs a program with the network unplugged but pretending to work,
+records every host it tries to reach, and fails CI on anything you did not
 declare. Nothing leaves the machine. No root. One static binary.
 
 > **Status: early development (pre-release).** `seccomp` mode, unprivileged
@@ -14,19 +14,66 @@ declare. Nothing leaves the machine. No root. One static binary.
 > built-in delegating resolver Unix sockets, `loopback = "tree"`, CI marker
 > stripping, the 15-row false-silent corpus, independent workflow acceptance
 > with path witnesses and server-coverage guards, soak `--summary-interval`
-> summaries, and a read-only-by-default stdio MCP server are implemented. The
+> summaries, and a read-only-by-default stdio MCP server are implemented.
+> Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners. The
 > optional namespace+smoltcp sink and packaging remain planned. No release
 > exists yet.
 
+Recorded session against synthetic documentation targets (binary path
+shortened to `./emconr`):
+
 ```text
-$ emconr run -- ./myapp sync                       # planned
-EMCON REPORT  myapp 1.4.2  sha256:3f9c...  60s  mode: seccomp+sink
-  DNS     udp       telemetry.example.com          undeclared
-  SUNK    tcp :443  sni telemetry.example.com      undeclared
-  DNS     udp       updates.example.org            declared (update-check)
-  verdict: UNDECLARED EGRESS (1 host)   receipt: emconr-receipt.json
-$ echo $?
-1
+$ ./emconr doctor
+kernel: 7.3.10-5-omarchy
+arch: x86_64
+seccomp: yes
+seccomp new_listener: yes
+seccomp wait_killable_recv: yes
+pidfd_getfd: yes
+yama ptrace_scope: 1
+user namespace (unshare -Urn): yes
+/dev/net/tun: yes
+apparmor_restrict_unprivileged_userns: not present
+io_uring blocked: yes
+canary self-test: PASS (canary connect refused and io_uring_setup returned ENOSYS)
+ready for seccomp mode: yes
+ready for unprivileged sink mode: yes
+
+$ ./emconr demo
+EMCON REPORT  ./emconr  sha256:27fea2c45aec  0.001s  mode: seccomp
+  EGRESS    tcp :443    203.0.113.42:443                        undeclared
+  verdict: UNDECLARED EGRESS (1 target(s))  coverage: active  process: full_tree
+  subject exit: 0
+(demo uses a synthetic documentation address 203.0.113.42:443)
+exit=1
+
+$ ./emconr record --mode seccomp --duration 10s --output EGRESS.toml -- \
+  python3 -c "import socket
+try: socket.getaddrinfo('updates.example.org.', 443, socket.AF_INET)
+except OSError: pass"
+emconr: wrote starter manifest to EGRESS.toml
+
+$ ./emconr check EGRESS.toml
+emconr: allow 'updates-example-org': why is still 'TODO'; provide a review reason before running check
+exit=3
+
+$ sed -i 's/why = "TODO"/why = "Synthetic update check fixture"/' EGRESS.toml
+$ ./emconr check EGRESS.toml
+scenario: recorded
+EMCON REPORT  python3  sha256:2b896ae54225  0.026s  mode: seccomp
+  RESOLV    unix        /run/systemd/resolve/io.systemd.Resolve  undeclared
+  DNS       udp :53     updates.example.org                     declared (updates-example-org)
+  verdict: MATCHES DECLARED (1 rule(s))  coverage: active  process: full_tree
+  subject exit: 0
+exit=0
+
+$ ./emconr diff old.json new.json
+verdict: silent -> undeclared_egress
+workflow: not_asserted -> not_asserted
+added destinations:
+  + dns:telemetry.example.com
+  + unix:/run/systemd/resolve/io.systemd.Resolve
+exit=1
 ```
 
 Declare what is allowed in `EGRESS.toml`, run `emconr check` in CI, and keep
@@ -51,24 +98,33 @@ versioned answer to one question: did this program try to reach anything it
 did not promise, on this commit? See [research](docs/research.md) for the full
 comparison.
 
-## How it will work
+## How it works
 
-- **Deny and record (default).** A seccomp user-notification filter stops
-  every `connect`, `sendto`, `sendmsg`, and `sendmmsg` before it happens.
-  emconr reads the destination and any DNS question from the paused process,
-  records it, and answers with a refusal or a fake success. It needs no root
-  and no user namespaces, so it works where those are restricted, such as
-  Ubuntu 24.04 with AppArmor defaults.
-- **Fake internet (optional sink mode).** Inside an unprivileged network
-  namespace, a user-space TCP/IP stack answers every address. DNS gets a fake
-  answer, TCP connections are accepted, and emconr records the TLS SNI or HTTP
-  Host before closing. Nothing is forwarded anywhere.
-- **Soak.** Keep the program running long enough to catch timed beacons.
-- **Declare and compare.** `EGRESS.toml` lists allowed hosts with a reason.
-  Anything else is undeclared egress and fails the run.
-- **Receipt.** A versioned JSON record of the run: binary digest, kernel,
-  mode, every event, the verdict, and the limits that applied. CI can wrap it
-  in an in-toto statement and sign it. emconr itself never signs or uploads.
+- **Deny and record (default `seccomp` mode).** A seccomp user-notification
+  filter stops socket syscalls before they happen. emconr reads the
+  destination and DNS question from the paused process, answers DNS
+  immediately with `NXDOMAIN` (rewriting source addresses so strict resolvers
+  accept it), refuses built-in delegating resolver Unix sockets and outside-tree
+  loopback connects, and records every attempt. It needs no root and no user
+  namespaces, so it works on Ubuntu 24.04 with AppArmor defaults.
+- **Unprivileged fake internet (`sink` and `both` modes).** Runs inside the
+  same supervisor without root or namespaces. DNS `A` queries receive unique
+  `198.18.0.0/15` fake addresses, non-local TCP connects redirect to a local
+  listener that captures TLS SNI or HTTP `Host` before closing, and UDP 443
+  is refused by name. Nothing is forwarded anywhere.
+- **Record and diff.** `emconr record` emits a starter `EGRESS.toml` with
+  `why = "TODO"` on each destination (`check` exits 3 until reviewed).
+  `emconr diff` compares two local receipts and reports added or vanished
+  destinations.
+- **Workflow acceptance and soak.** Optional `[scenario.workflow]` predicates
+  keep network observation separate from functional acceptance. `--duration`
+  with `--summary-interval` catches timed beacons while writing periodic
+  counts to stderr.
+- **Receipt and MCP.** A versioned JSON record (`emconr.receipt/v1`) captures
+  binary digest, optional script interpreter, kernel, mode, events, verdict,
+  workflow status, and limits. `--intoto` wraps it as an unsigned in-toto
+  Statement v1. `emconr mcp` serves read-only tools over stdio unless
+  `--allow-run` is passed.
 
 ```toml
 # EGRESS.toml (format v1)
@@ -91,9 +147,8 @@ why = "Update check, only with --check-updates"
 
 ## Platforms
 
-Linux first (x86_64 and aarch64, static musl binary). Kernel 5.6 or newer for
-the default mode. Windows may follow later; macOS is not planned. See
-[design](docs/design.md).
+Linux x86_64 and aarch64 (kernel 5.6 or newer; static musl builds planned).
+Windows may follow later; macOS is not planned. See [design](docs/design.md).
 
 ## Documentation
 
@@ -112,8 +167,7 @@ the default mode. Windows may follow later; macOS is not planned. See
 
 ## Contributing
 
-Design feedback is the most useful contribution right now. See
-[CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## License
 

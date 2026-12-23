@@ -140,7 +140,7 @@ fn loopback_sendmsg_and_sendmmsg_run_on_behalf_and_refuse_outside_tree() {
 #[test]
 fn recvmsg_clears_msg_controllen_and_msg_flags_on_redirected_dns() {
     let code = concat!(
-        "import ctypes, socket\n",
+        "import ctypes, select, socket\n",
         "libc = ctypes.CDLL(None, use_errno=True)\n",
         "class SockAddrIn(ctypes.Structure):\n",
         "    _fields_ = [('family', ctypes.c_ushort), ('port', ctypes.c_ushort), ('addr', ctypes.c_ubyte * 4), ('zero', ctypes.c_ubyte * 8)]\n",
@@ -151,8 +151,9 @@ fn recvmsg_clears_msg_controllen_and_msg_flags_on_redirected_dns() {
         "q = b'\\x13\\x57\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00'\n",
         "q += b'\\x05check\\x07example\\x03org\\x00\\x00\\x01\\x00\\x01'\n",
         "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n",
-        "s.settimeout(1.0)\n",
+        "s.settimeout(2.0)\n",
         "s.sendto(q, ('198.51.100.53', 53))\n",
+        "assert select.select([s], [], [], 2.0)[0], 'dns reply timed out'\n",
         "rbuf = ctypes.create_string_buffer(512)\n",
         "cbuf = ctypes.create_string_buffer(64)\n",
         "src = SockAddrIn()\n",
