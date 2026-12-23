@@ -43,7 +43,7 @@ jobs:
           BIN="target/${{ matrix.target }}/release/emconr"
           INFO="$(file "$BIN")"
           echo "$INFO"
-          echo "$INFO" | grep -q "statically linked"
+          echo "$INFO" | grep -Eq "statically linked|static-pie linked"
           if command -v ldd >/dev/null 2>&1; then
             if ldd "$BIN" 2>&1 | grep -q "=>"; then
               echo "binary has dynamic library dependencies" >&2

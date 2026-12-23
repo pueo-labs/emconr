@@ -100,9 +100,12 @@ deferred (Decision 19).
 
 ### `both`
 
-Seccomp filter inside the sink namespace. Seccomp supplies the exact syscall
-view (including Unix sockets and literal addresses); the sink supplies what
-the program would send first (SNI, Host, ports).
+Combines seccomp syscall enforcement with the unprivileged in-supervisor DNS
+responder and TCP sink (Decision 19): seccomp provides the exact syscall view
+(including Unix sockets, loopback policy, and literal addresses), while the
+in-supervisor sink supplies fake DNS answers, TLS SNI, HTTP `Host`, and
+refusal of UDP port 443 by name. The optional namespace+smoltcp backend
+remains deferred.
 
 ### Soak
 
@@ -130,9 +133,11 @@ workflow exits 1 in `emconr check` while preserving valid network evidence.
 ## CLI
 
 ```text
-emconr run [--mode seccomp|sink|both] [--duration 60s] [--manifest EGRESS.toml]
-           [--receipt emconr-receipt.json] [--intoto] [--keep-argv] -- <command>...
-emconr check [EGRESS.toml]          # run every [[scenario]] in the manifest
+emconr run [--mode seccomp|sink|both] [--duration 60s] [--summary-interval 1m]
+           [--manifest EGRESS.toml] [--receipt emconr-receipt.json] [--intoto]
+           [--keep-argv] [--keep-ci-env] [--json] -- <command>...
+emconr check [EGRESS.toml] [--scenario <name>] [--receipt-dir <dir>]
+             [--intoto] [--json] [--markdown] [--keep-argv] [--keep-ci-env]
 emconr record [--output EGRESS.toml] -- <command>...
 emconr diff <old.json> <new.json> [--json] [--markdown]
 emconr doctor                       # kernel, seccomp, userns, TUN, canary self-test
@@ -155,7 +160,7 @@ a terminal and colors are allowed.
 | Crate | Why |
 | --- | --- |
 | `libc` | Raw syscalls and structures: seccomp, ioctls, `process_vm_readv`, `pidfd_getfd`, TUN. |
-| `smoltcp` | User-space TCP/IP stack with AnyIP for sink mode [15] [16]. Behind a cargo feature. |
+| `smoltcp` | Deferred for the optional namespace+AnyIP backend [15] [16]; not currently in `Cargo.toml`. |
 | `serde`, `serde_json` | Receipt and JSON output. |
 | `toml` | `EGRESS.toml` parsing. |
 | `clap` (derive) | CLI parsing and help text without hand-written argument handling. |
