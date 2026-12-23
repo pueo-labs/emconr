@@ -71,11 +71,12 @@ duration = "30s"
 
 ## Matching rules
 
-- A DNS question is matched by name. A `connect` or send is matched by
-  address, and also by name when the address came from emconr's own fake DNS
-  answer in sink mode.
-- In seccomp mode, DNS lookups fail, so most programs never learn an
-  address. Attempts there are usually DNS names or literal addresses.
+- A DNS question is matched by name (in both `seccomp` and `sink` modes). A
+  `connect` or send is matched by address, and also by name when correlated
+  with emconr's fake DNS answer, TLS SNI, or HTTP `Host` in `sink`/`both` mode.
+- In `seccomp` mode, DNS lookups return `NXDOMAIN` immediately from the
+  supervisor, so most programs stop at the named DNS event unless they use
+  literal addresses.
 - Anything not matched is undeclared. There is no implicit allow list.
 - `expect = "silent"` fails on any non-local attempt, even a declared one.
 

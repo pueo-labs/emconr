@@ -69,3 +69,17 @@ saying so. Bracketed numbers point to [references.md](references.md).
     only removed names are recorded. Descriptor faults and handler panics fail
     closed to `inconclusive` (exit 2) rather than continuing like Subtrace safe
     mode [81], with verdict evaluation kept pure [82].
+19. **In-supervisor DNS responder and unprivileged TCP sink.** Supersedes
+    "fake success, no reply" on port 53 and demotes the namespace+smoltcp sink
+    to optional/deferred. DNS queries (connected or unconnected, including Go
+    pure resolver writes) are redirected on the subject's own socket to an
+    in-process IPv4+IPv6 UDP responder [86] [87] [88]. Replies rewrite the
+    source address (`src_addr` / `msg_name`) via `process_vm_writev` so strict
+    resolvers such as c-ares [83] and hickory-resolver accept them immediately.
+    `seccomp` mode answers `NXDOMAIN`; `sink` and `both` modes allocate unique
+    fake IPv4 addresses from `198.18.0.0/15` [84] [89] and return `NODATA` for
+    `AAAA`, `HTTPS` (65), and `SVCB` (64) to withhold ECH keys [85]. Non-local
+    TCP connects in `sink`/`both` mode redirect to an in-supervisor loopback
+    TCP listener that extracts TLS SNI and HTTP `Host` without root or user
+    namespaces. UDP port 443 is refused with `ECONNREFUSED` and recorded by
+    fake-IP name.

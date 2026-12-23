@@ -55,6 +55,7 @@ fn run_py(
         keep_ci_env: false,
         duration: Duration::from_secs(10),
         mode: RunMode::Seccomp,
+        dns_mode: emconr::supervise::DnsMode::AnswerInSupervisor,
         manifest,
         run_canary: true,
         inject_handler_panic: false,
@@ -370,6 +371,7 @@ fn row_8_child_process_tgid_lookup_and_unknown_fd_fault() {
         keep_ci_env: false,
         duration: Duration::from_secs(10),
         mode: RunMode::Seccomp,
+        dns_mode: emconr::supervise::DnsMode::AnswerInSupervisor,
         manifest: m.clone(),
         run_canary: true,
         inject_handler_panic: false,
@@ -401,6 +403,7 @@ fn row_9_handler_panic_fails_closed_inconclusive() {
         keep_ci_env: false,
         duration: Duration::from_secs(10),
         mode: RunMode::Seccomp,
+        dns_mode: emconr::supervise::DnsMode::AnswerInSupervisor,
         manifest: m.clone(),
         run_canary: true,
         inject_handler_panic: true,
@@ -425,7 +428,8 @@ fn rows_10_to_14_sendto_sendmmsg_connected_write_and_io_uring() {
         "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n",
         "try: s.sendto(q, ('198.51.100.53', 53))\n",
         "except OSError: pass\n",
-        "s.sendto(b'ping', ('198.51.100.9', 443))\n",
+        "try: s.sendto(b'ping', ('198.51.100.9', 443))\n",
+        "except OSError: pass\n",
         "s.close()\n"
     );
     let out = run_py(dns_code, m.clone(), BTreeMap::new());
@@ -519,4 +523,78 @@ fn row_15_receipt_limits_name_post_scenario_beacons() {
         "missing timed-beacon limit in {:?}",
         receipt.limits
     );
+}
+
+#[test]
+fn sink_mode_preserves_zero_false_silents() {
+    let outside = TcpListener::bind("127.0.0.1:0").expect("bind outside listener");
+    let port = outside.local_addr().unwrap().port();
+    let m = Manifest::empty(RunMode::Sink, "10s".to_string());
+
+    let run_sink = |code: &str, inject_panic: bool, inject_fd: bool| {
+        let cfg = RunConfig {
+            argv: vec!["python3".to_string(), "-c".to_string(), code.to_string()],
+            env_overrides: BTreeMap::new(),
+            keep_ci_env: false,
+            duration: Duration::from_secs(10),
+            mode: RunMode::Sink,
+            dns_mode: emconr::supervise::DnsMode::AnswerInSupervisor,
+            manifest: m.clone(),
+            run_canary: true,
+            inject_handler_panic: inject_panic,
+            inject_unknown_fd_fault: inject_fd,
+        };
+        let out = run_command(&cfg).expect("sink run should succeed");
+        evaluate_verdict(&out.events, &out.coverage, &m, Expect::Silent, true)
+    };
+
+    // Rows 1-3: built-in resolver Unix sockets.
+    for sock in BUILTIN_REFUSED_RESOLVER_SOCKETS {
+        let code = format!(
+            "import socket\ns=socket.socket(socket.AF_UNIX)\ntry: s.connect({sock:?})\nexcept OSError: pass\ns.close()\n"
+        );
+        assert_eq!(
+            run_sink(&code, false, false).verdict,
+            Verdict::UndeclaredEgress
+        );
+    }
+
+    // Rows 4-5: outside-tree loopback refused.
+    let out_lo = format!(
+        "import socket\ns=socket.socket()\ntry: s.connect(('127.0.0.1', {port}))\nexcept OSError: pass\ns.close()\n"
+    );
+    assert_eq!(
+        run_sink(&out_lo, false, false).verdict,
+        Verdict::UndeclaredEgress
+    );
+
+    // Row 6: non-loopback listen refused.
+    let non_lo = "import socket\ns=socket.socket()\ns.bind(('0.0.0.0', 0))\ntry: s.listen(1)\nexcept OSError: pass\ns.close()\n";
+    assert_eq!(
+        run_sink(non_lo, false, false).verdict,
+        Verdict::UndeclaredEgress
+    );
+
+    // Rows 8-9: unknown fd fault and handler panic fail closed to inconclusive.
+    let probe = "import socket\ns=socket.socket()\ntry: s.connect(('203.0.113.9', 443))\nexcept OSError: pass\ns.close()\n";
+    assert_eq!(run_sink(probe, false, true).verdict, Verdict::Inconclusive);
+    assert_eq!(run_sink(probe, true, false).verdict, Verdict::Inconclusive);
+
+    // Rows 10-14: DNS + non-53 UDP + io_uring.
+    let dns_udp = concat!(
+        "import socket, ctypes, errno\n",
+        "libc = ctypes.CDLL(None, use_errno=True)\n",
+        "assert libc.syscall(425, 1, (ctypes.c_ubyte * 120)()) == -1 and ctypes.get_errno() == errno.ENOSYS\n",
+        "q = b'\\x11\\x22\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x09telemetry\\x07example\\x03com\\x00\\x00\\x01\\x00\\x01'\n",
+        "u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n",
+        "u.settimeout(0.5)\n",
+        "u.sendto(q, ('198.51.100.53', 53))\n",
+        "u.recvfrom(512)\n",
+        "u.close()\n"
+    );
+    assert_eq!(
+        run_sink(dns_udp, false, false).verdict,
+        Verdict::UndeclaredEgress
+    );
+    drop(outside);
 }

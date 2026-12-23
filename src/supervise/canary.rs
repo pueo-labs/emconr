@@ -100,6 +100,7 @@ pub fn verify_canary() -> (bool, bool, String) {
         keep_ci_env: false,
         duration: Duration::from_secs(5),
         mode: RunMode::Seccomp,
+        dns_mode: super::DnsMode::FakeNoReply,
         manifest,
         run_canary: false,
         inject_handler_panic: false,

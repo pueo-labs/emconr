@@ -10,6 +10,8 @@ use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use libc::{c_int, c_ulong, iovec, msghdr};
@@ -20,12 +22,17 @@ use crate::model::{
     RunMode, UnixPolicy, is_builtin_resolver_socket,
     manifest::{is_loopback_ip, normalize_ip},
 };
-use crate::sink::dns;
+use crate::sink::{
+    dns,
+    dns_responder::{DnsClientMeta, DnsResponder, DnsResponderMode, SharedEventLog},
+    tcp_sink::{SinkConnMeta, TcpSink},
+};
 
-use self::mem::{read_remote_mem, read_remote_struct};
+use self::mem::{read_remote_mem, read_remote_struct, write_remote_mem};
 use self::pidfd::{
-    bind_on_behalf, connect_on_behalf, dup_target_fd, fd_inode, listen_on_behalf, read_comm,
-    sendto_on_behalf, socket_local_bytes, socket_peer_bytes, socket_type,
+    bind_on_behalf, connect_on_behalf, dup_target_fd, encode_sockaddr, encode_sockaddr_for_domain,
+    ensure_bound_loopback, fd_inode, fd_is_nonblock, listen_on_behalf, read_comm, recv_on_behalf,
+    sendto_on_behalf, socket_domain, socket_local_bytes, socket_peer_bytes, socket_type,
 };
 use self::sockaddr::{ParsedSockAddr, parse_sockaddr};
 use self::spawn::spawn_under_seccomp;
@@ -46,6 +53,15 @@ pub const CI_ENV_MARKERS: &[&str] = &[
     "TRAVIS",
     "JENKINS_URL",
 ];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DnsMode {
+    /// Answer DNS queries immediately on the subject's own redirected socket.
+    #[default]
+    AnswerInSupervisor,
+    /// Legacy baseline mode ("fake success, no reply") kept for reproducing timeouts.
+    FakeNoReply,
+}
 
 const fn ioc(dir: u32, ty: u8, nr: u32, size: usize) -> c_ulong {
     ((dir << 30) | ((size as u32) << 16) | ((ty as u32) << 8) | nr) as c_ulong
@@ -88,6 +104,7 @@ pub struct RunConfig {
     pub keep_ci_env: bool,
     pub duration: Duration,
     pub mode: RunMode,
+    pub dns_mode: DnsMode,
     pub manifest: Manifest,
     pub run_canary: bool,
     pub inject_handler_panic: bool,
@@ -107,24 +124,34 @@ pub struct RunOutput {
     pub names_removed: Vec<String>,
 }
 
+#[derive(Clone)]
+struct DnsRedirectInfo {
+    orig_peer: DstAddr,
+    orig_peer_raw: Vec<u8>,
+    connected: bool,
+    domain: c_int,
+}
+
 struct LoopState {
-    started: Instant,
-    next_seq: u64,
-    events: Vec<Event>,
+    event_log: Arc<Mutex<SharedEventLog>>,
     udp_dns_peers: HashMap<(u64, u64), DstAddr>,
+    dns_redirected: HashMap<(u64, u64), DnsRedirectInfo>,
+    pending_dns_connects: Vec<(u32, String, DstAddr)>,
     bound_sockets: HashMap<(u64, u64), (IpAddr, u16)>,
     tree_loopback_tcp_ports: HashSet<(IpAddr, u16)>,
     tree_loopback_udp_ports: HashSet<(IpAddr, u16)>,
     approved_loopback_tcp_inodes: HashSet<(u64, u64)>,
+    dns_responder: Option<DnsResponder>,
+    tcp_sink: Option<TcpSink>,
+    recv_threads: Vec<thread::JoinHandle<()>>,
     supervisor_faulted: bool,
 }
 
 impl LoopState {
-    fn push_event(&mut self, mut ev: Event) {
-        ev.seq = self.next_seq;
-        self.next_seq += 1;
-        ev.t_ms = self.started.elapsed().as_millis() as u64;
-        self.events.push(ev);
+    fn push_event(&self, ev: Event) {
+        if let Ok(mut log) = self.event_log.lock() {
+            log.push(ev);
+        }
     }
 
     fn is_tree_loopback(&self, ip: IpAddr, port: u16, stype: c_int) -> bool {
@@ -250,16 +277,38 @@ pub(crate) fn run_with_spawned(
 ) -> io::Result<RunOutput> {
     let started = Instant::now();
     let child_pid = child_pid_u32 as libc::pid_t;
+    let event_log = Arc::new(Mutex::new(SharedEventLog::new(started)));
+    let sink_enabled = matches!(cfg.mode, RunMode::Sink | RunMode::Both);
+
+    let dns_responder = if cfg.dns_mode == DnsMode::AnswerInSupervisor {
+        let rmode = if sink_enabled {
+            DnsResponderMode::FakeIp
+        } else {
+            DnsResponderMode::RefuseNxdomain
+        };
+        Some(DnsResponder::start(rmode, Arc::clone(&event_log))?)
+    } else {
+        None
+    };
+
+    let tcp_sink = if sink_enabled {
+        Some(TcpSink::start(Arc::clone(&event_log))?)
+    } else {
+        None
+    };
 
     let mut state = LoopState {
-        started,
-        next_seq: 1,
-        events: Vec::new(),
+        event_log: Arc::clone(&event_log),
         udp_dns_peers: HashMap::new(),
+        dns_redirected: HashMap::new(),
+        pending_dns_connects: Vec::new(),
         bound_sockets: HashMap::new(),
         tree_loopback_tcp_ports: HashSet::new(),
         tree_loopback_udp_ports: HashSet::new(),
         approved_loopback_tcp_inodes: HashSet::new(),
+        dns_responder,
+        tcp_sink,
+        recv_threads: Vec::new(),
         supervisor_faulted: false,
     };
 
@@ -319,15 +368,17 @@ pub(crate) fn run_with_spawned(
                         handle_notification(&listener, &notif, cfg, &mut state)
                     }));
                     match outcome {
-                        Ok(resp) => {
+                        Ok(Some(resp)) => {
                             if let Err(e) = notif_send(&listener, &resp)
                                 && e.raw_os_error() != Some(libc::ENOENT)
                             {
                                 state.supervisor_faulted = true;
                             }
                         }
+                        Ok(None) => {
+                            // Deferred to a scoped helper thread (blocking recv on redirected DNS socket).
+                        }
                         Err(_) => {
-                            // Fail closed on handler panic: never continue or yield silent.
                             state.supervisor_faulted = true;
                             let _ = notif_send(&listener, &resp_errno(notif.id, libc::EIO));
                             // SAFETY: Terminate subject process group immediately after fault.
@@ -370,6 +421,61 @@ pub(crate) fn run_with_spawned(
         }
     }
 
+    // Drain any deferred blocking-recv helper threads before closing listener.
+    for t in state.recv_threads.drain(..) {
+        let _ = t.join();
+    }
+
+    // Drain in-supervisor responder and TCP sink threads so zero events are lost.
+    let (fake_ip_map, seen_dns_pids) = match state.dns_responder.take() {
+        Some(resp) => resp.shutdown(),
+        None => (Vec::new(), HashSet::new()),
+    };
+    if let Some(sink) = state.tcp_sink.take() {
+        sink.shutdown();
+    }
+
+    // False-pass guard: if a subject connected to UDP :53 and never wrote a DNS
+    // packet captured by the responder, record the connect as unnamed egress.
+    let pending = std::mem::take(&mut state.pending_dns_connects);
+    for (pid, comm, dst) in pending {
+        if !seen_dns_pids.contains(&pid) {
+            state.push_event(Event {
+                seq: 0,
+                t_ms: 0,
+                pid,
+                comm,
+                syscall: "connect".to_string(),
+                kind: EventKind::Egress,
+                family: if dst.ip.contains(':') {
+                    "inet6".to_string()
+                } else {
+                    "inet".to_string()
+                },
+                proto: Some("udp".to_string()),
+                dst: Some(dst),
+                dns_name: None,
+                qtype: None,
+                sni: None,
+                http_host: None,
+                unix_path: None,
+                bytes: None,
+                tree_owned: None,
+                action: EventAction::Faked,
+                declared: None,
+            });
+        }
+    }
+
+    let mut events = event_log
+        .lock()
+        .map(|mut l| l.take_events())
+        .unwrap_or_default();
+    events.sort_by_key(|e| (e.t_ms, e.seq));
+    for (idx, ev) in events.iter_mut().enumerate() {
+        ev.seq = (idx + 1) as u64;
+    }
+
     let coverage = Coverage {
         seccomp: "active".to_string(),
         io_uring: if io_uring_ok {
@@ -377,7 +483,11 @@ pub(crate) fn run_with_spawned(
         } else {
             "unknown".to_string()
         },
-        sink: "not_requested".to_string(),
+        sink: if sink_enabled {
+            "active".to_string()
+        } else {
+            "not_requested".to_string()
+        },
         canary: if cfg.run_canary && !canary_ok {
             "missed".to_string()
         } else {
@@ -390,12 +500,18 @@ pub(crate) fn run_with_spawned(
         },
     };
 
+    let active_modes = if sink_enabled {
+        vec!["seccomp".to_string(), "sink".to_string()]
+    } else {
+        vec!["seccomp".to_string()]
+    };
+
     Ok(RunOutput {
         resolved_exe,
-        events: state.events,
-        fake_ip_map: Vec::new(),
+        events,
+        fake_ip_map,
         coverage,
-        active_modes: vec!["seccomp".to_string()],
+        active_modes,
         subject_exit,
         timed_out,
         duration_ms: started.elapsed().as_millis() as u64,
@@ -446,7 +562,7 @@ fn handle_notification(
     notif: &SeccompNotif,
     cfg: &RunConfig,
     state: &mut LoopState,
-) -> SeccompNotifResp {
+) -> Option<SeccompNotifResp> {
     if cfg.inject_handler_panic {
         panic!("injected supervisor handler panic");
     }
@@ -455,12 +571,15 @@ fn handle_notification(
     let id = notif.id;
     let pid = notif.pid;
 
-    if nr == libc::SYS_recvfrom || nr == libc::SYS_recvmsg {
-        return resp_continue(id);
+    if nr == libc::SYS_recvfrom {
+        return handle_recvfrom(listener, notif, state);
+    }
+    if nr == libc::SYS_recvmsg {
+        return handle_recvmsg(listener, notif, state);
     }
 
     let comm = read_comm(pid);
-    match nr {
+    Some(match nr {
         x if x == libc::SYS_bind => handle_bind(listener, notif, state),
         x if x == libc::SYS_listen => handle_listen(listener, notif, &comm, state),
         x if x == libc::SYS_connect => handle_connect(listener, notif, &comm, cfg, state),
@@ -468,7 +587,7 @@ fn handle_notification(
         x if x == libc::SYS_sendmsg => handle_sendmsg(listener, notif, &comm, cfg, state),
         x if x == libc::SYS_sendmmsg => handle_sendmmsg(listener, notif, &comm, cfg, state),
         _ => resp_continue(id),
-    }
+    })
 }
 
 fn read_sockaddr_raw(
@@ -634,7 +753,7 @@ fn handle_unix_dest(
     syscall: &str,
     path: &str,
     cfg: &RunConfig,
-    state: &mut LoopState,
+    state: &LoopState,
 ) -> SeccompNotifResp {
     if is_builtin_resolver_socket(path) {
         let allowed = unix_socket_explicitly_allowed(path, &cfg.manifest);
@@ -751,20 +870,59 @@ fn handle_connect(
                 Ok(d) => d,
                 Err(_) => return fail_closed_fd(listener, id, state),
             };
-            let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+            let (Ok(stype), Ok(inode), Ok(domain)) =
+                (socket_type(&dup), fd_inode(&dup), socket_domain(&dup))
+            else {
                 return fail_closed_fd(listener, id, state);
             };
             let proto = proto_name(stype);
             let family = family_name(norm_ip);
 
+            // UDP port 53 (including loopback stubs) -> DNS responder or legacy FakeNoReply.
             if port == 53 && stype == libc::SOCK_DGRAM {
-                state.udp_dns_peers.insert(
-                    inode,
-                    DstAddr {
-                        ip: norm_ip.to_string(),
-                        port,
-                    },
-                );
+                let dst = DstAddr {
+                    ip: norm_ip.to_string(),
+                    port,
+                };
+                if let Some(ref responder) = state.dns_responder {
+                    let local_addr = match ensure_bound_loopback(&dup, domain) {
+                        Ok(a) => a,
+                        Err(_) => return fail_closed_fd(listener, id, state),
+                    };
+                    responder.register_client(
+                        local_addr,
+                        DnsClientMeta {
+                            pid,
+                            comm: comm.to_string(),
+                            orig_peer: dst.clone(),
+                            syscall: "connect".to_string(),
+                        },
+                    );
+                    let resp_sock = responder.addr_for_domain(domain);
+                    let resp_raw = encode_sockaddr(resp_sock);
+                    let orig_peer_raw =
+                        encode_sockaddr(encode_sockaddr_for_domain(norm_ip, port, domain));
+                    if let Err(e) = connect_on_behalf(&dup, &resp_raw) {
+                        return resp_errno(id, e.raw_os_error().unwrap_or(libc::ECONNREFUSED));
+                    }
+                    state.dns_redirected.insert(
+                        inode,
+                        DnsRedirectInfo {
+                            orig_peer: dst.clone(),
+                            orig_peer_raw,
+                            connected: true,
+                            domain,
+                        },
+                    );
+                    state.udp_dns_peers.insert(inode, dst.clone());
+                    state
+                        .pending_dns_connects
+                        .push((pid, comm.to_string(), dst));
+                    return resp_ok(id, 0);
+                }
+
+                // Legacy FakeNoReply baseline mode.
+                state.udp_dns_peers.insert(inode, dst.clone());
                 state.push_event(Event {
                     seq: 0,
                     t_ms: 0,
@@ -774,10 +932,7 @@ fn handle_connect(
                     kind: EventKind::Egress,
                     family,
                     proto: Some(proto.to_string()),
-                    dst: Some(DstAddr {
-                        ip: norm_ip.to_string(),
-                        port,
-                    }),
+                    dst: Some(dst),
                     dns_name: None,
                     qtype: None,
                     sni: None,
@@ -798,6 +953,37 @@ fn handle_connect(
                 );
             }
 
+            // Sink mode non-local TCP connect -> redirect into in-supervisor TCP sink.
+            if stype == libc::SOCK_STREAM
+                && let Some(ref sink) = state.tcp_sink
+            {
+                let local_addr = match ensure_bound_loopback(&dup, domain) {
+                    Ok(a) => a,
+                    Err(_) => return fail_closed_fd(listener, id, state),
+                };
+                let dns_name = state
+                    .dns_responder
+                    .as_ref()
+                    .and_then(|r| r.lookup_fake_ip(norm_ip));
+                sink.register_conn(
+                    local_addr,
+                    SinkConnMeta {
+                        pid,
+                        comm: comm.to_string(),
+                        orig_ip: norm_ip,
+                        orig_port: port,
+                        dns_name,
+                    },
+                );
+                let sink_raw = encode_sockaddr(sink.addr_for_domain(domain));
+                return connect_loopback_tracked(id, &dup, inode, &sink_raw, stype, state);
+            }
+
+            // Non-local UDP (including UDP :443 QUIC) or seccomp-mode non-local TCP: refuse and record.
+            let dns_name = state
+                .dns_responder
+                .as_ref()
+                .and_then(|r| r.lookup_fake_ip(norm_ip));
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
@@ -811,7 +997,7 @@ fn handle_connect(
                     ip: norm_ip.to_string(),
                     port,
                 }),
-                dns_name: None,
+                dns_name,
                 qtype: None,
                 sni: None,
                 http_host: None,
@@ -992,6 +1178,69 @@ fn handle_loopback_connect(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn redirect_and_send_dns(
+    id: u64,
+    pid: u32,
+    comm: &str,
+    syscall: &str,
+    dup: &OwnedFd,
+    inode: (u64, u64),
+    domain: c_int,
+    orig_peer: &DstAddr,
+    payload: &[u8],
+    flags: c_int,
+    state: &mut LoopState,
+) -> Option<SeccompNotifResp> {
+    let responder = state.dns_responder.as_ref()?;
+    let existing = state.dns_redirected.get(&inode).cloned();
+
+    let (connected, target_domain) = match existing {
+        Some(info) => (info.connected, info.domain),
+        None => {
+            let Ok(local_addr) = ensure_bound_loopback(dup, domain) else {
+                return Some(resp_errno(id, libc::EIO));
+            };
+            responder.register_client(
+                local_addr,
+                DnsClientMeta {
+                    pid,
+                    comm: comm.to_string(),
+                    orig_peer: orig_peer.clone(),
+                    syscall: syscall.to_string(),
+                },
+            );
+            let Ok(ip) = orig_peer.ip.parse::<IpAddr>() else {
+                return Some(resp_errno(id, libc::EINVAL));
+            };
+            let orig_peer_raw =
+                encode_sockaddr(encode_sockaddr_for_domain(ip, orig_peer.port, domain));
+            state.dns_redirected.insert(
+                inode,
+                DnsRedirectInfo {
+                    orig_peer: orig_peer.clone(),
+                    orig_peer_raw,
+                    connected: false,
+                    domain,
+                },
+            );
+            (false, domain)
+        }
+    };
+
+    let res = if connected {
+        sendto_on_behalf(dup, payload, flags, None)
+    } else {
+        let resp_raw = encode_sockaddr(responder.addr_for_domain(target_domain));
+        sendto_on_behalf(dup, payload, flags, Some(&resp_raw))
+    };
+
+    Some(match res {
+        Ok(n) => resp_ok(id, n as i64),
+        Err(e) => resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO)),
+    })
+}
+
 fn handle_sendto(
     listener: &OwnedFd,
     notif: &SeccompNotif,
@@ -1022,7 +1271,9 @@ fn handle_sendto(
         Ok(d) => d,
         Err(_) => return fail_closed_fd(listener, id, state),
     };
-    let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+    let (Ok(stype), Ok(inode), Ok(domain)) =
+        (socket_type(&dup), fd_inode(&dup), socket_domain(&dup))
+    else {
         return fail_closed_fd(listener, id, state);
     };
     let peer_opt = if dest_pair.is_none() {
@@ -1038,16 +1289,30 @@ fn handle_sendto(
     }
 
     let dns_target = match dest_pair.as_ref().map(|p| &p.1) {
-        Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 => Some(DstAddr {
-            ip: normalize_ip(*ip).to_string(),
-            port: 53,
-        }),
-        None => state.udp_dns_peers.get(&inode).cloned(),
+        Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 && stype == libc::SOCK_DGRAM => {
+            Some(DstAddr {
+                ip: normalize_ip(*ip).to_string(),
+                port: 53,
+            })
+        }
+        None => state
+            .dns_redirected
+            .get(&inode)
+            .map(|r| r.orig_peer.clone())
+            .or_else(|| state.udp_dns_peers.get(&inode).cloned()),
         _ => None,
     };
 
     if let Some(dst) = dns_target {
         let payload = read_remote_mem(pid, buf_ptr, (len as usize).min(4096)).unwrap_or_default();
+        if state.dns_responder.is_some()
+            && let Some(r) = redirect_and_send_dns(
+                id, pid, comm, "sendto", &dup, inode, domain, &dst, &payload, flags, state,
+            )
+        {
+            return r;
+        }
+        // Legacy FakeNoReply baseline: record name, pretend sent, send no reply.
         let parsed_dns = dns::parse_query(&payload);
         state.push_event(Event {
             seq: 0,
@@ -1066,10 +1331,10 @@ fn handle_sendto(
             unix_path: None,
             bytes: Some(len),
             tree_owned: None,
-            action: EventAction::Denied,
+            action: EventAction::Faked,
             declared: None,
         });
-        return resp_errno(id, libc::ECONNREFUSED);
+        return resp_ok(id, len as i64);
     }
 
     let effective_inet = match dest_pair.as_ref().map(|p| &p.1).or(peer_opt.as_ref()) {
@@ -1157,6 +1422,11 @@ fn handle_sendto(
             return resp_errno(id, libc::ECONNREFUSED);
         }
 
+        let dns_name = state
+            .dns_responder
+            .as_ref()
+            .and_then(|r| r.lookup_fake_ip(ip));
+        let is_quic = stype == libc::SOCK_DGRAM && port == 443;
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
@@ -1170,21 +1440,21 @@ fn handle_sendto(
                 ip: ip.to_string(),
                 port,
             }),
-            dns_name: None,
+            dns_name,
             qtype: None,
             sni: None,
             http_host: None,
             unix_path: None,
             bytes: Some(len),
             tree_owned: None,
-            action: if stype == libc::SOCK_DGRAM {
+            action: if stype == libc::SOCK_DGRAM && !is_quic {
                 EventAction::Faked
             } else {
                 EventAction::Denied
             },
             declared: None,
         });
-        return if stype == libc::SOCK_DGRAM {
+        return if stype == libc::SOCK_DGRAM && !is_quic {
             resp_ok(id, len as i64)
         } else {
             resp_errno(id, libc::ECONNREFUSED)
@@ -1205,10 +1475,13 @@ fn handle_sendmsg(
     let pid = notif.pid;
     let fd = notif.data.args[0] as c_int;
     let msg_ptr = notif.data.args[1];
+    let flags = notif.data.args[2] as c_int;
     let Ok(hdr) = read_remote_struct::<msghdr>(pid, msg_ptr) else {
         return fail_closed_fd(listener, id, state);
     };
-    process_one_msghdr(listener, id, pid, fd, &hdr, comm, "sendmsg", cfg, state)
+    process_one_msghdr(
+        listener, id, pid, fd, &hdr, flags, comm, "sendmsg", cfg, state,
+    )
 }
 
 fn handle_sendmmsg(
@@ -1223,14 +1496,18 @@ fn handle_sendmmsg(
     let fd = notif.data.args[0] as c_int;
     let vec_ptr = notif.data.args[1];
     let vlen = (notif.data.args[2] as usize).min(64);
+    let flags = notif.data.args[3] as c_int;
     if vlen == 0 {
         return resp_ok(id, 0);
     }
     let mmsg_size = std::mem::size_of::<libc::mmsghdr>() as u64;
+    let msg_len_off = std::mem::offset_of!(libc::mmsghdr, msg_len) as u64;
+    let mut sent_count: i64 = 0;
     let mut last_resp = resp_continue(id);
+
     for i in 0..vlen {
-        let Ok(entry) = read_remote_struct::<libc::mmsghdr>(pid, vec_ptr + (i as u64) * mmsg_size)
-        else {
+        let entry_addr = vec_ptr + (i as u64) * mmsg_size;
+        let Ok(entry) = read_remote_struct::<libc::mmsghdr>(pid, entry_addr) else {
             return fail_closed_fd(listener, id, state);
         };
         let r = process_one_msghdr(
@@ -1239,16 +1516,28 @@ fn handle_sendmmsg(
             pid,
             fd,
             &entry.msg_hdr,
+            flags,
             comm,
             "sendmmsg",
             cfg,
             state,
         );
-        if r.flags == 0 {
+        if r.flags == 0 && r.error == 0 {
+            let msg_len_val = (r.val as u32).to_ne_bytes();
+            if notif_id_valid(listener, id) {
+                let _ = write_remote_mem(pid, entry_addr + msg_len_off, &msg_len_val);
+            }
+            sent_count += 1;
+        } else if r.flags == 0 {
             last_resp = r;
         }
     }
-    last_resp
+
+    if sent_count > 0 {
+        resp_ok(id, sent_count)
+    } else {
+        last_resp
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1258,6 +1547,7 @@ fn process_one_msghdr(
     pid: u32,
     fd: c_int,
     hdr: &msghdr,
+    flags: c_int,
     comm: &str,
     syscall: &str,
     cfg: &RunConfig,
@@ -1283,7 +1573,9 @@ fn process_one_msghdr(
         Ok(d) => d,
         Err(_) => return fail_closed_fd(listener, id, state),
     };
-    let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
+    let (Ok(stype), Ok(inode), Ok(domain)) =
+        (socket_type(&dup), fd_inode(&dup), socket_domain(&dup))
+    else {
         return fail_closed_fd(listener, id, state);
     };
     let peer_opt = if dest_pair.is_none() {
@@ -1297,15 +1589,28 @@ fn process_one_msghdr(
     let (payload, total_len) = read_iovec_bytes(pid, hdr);
 
     let dns_target = match dest_pair.as_ref().map(|p| &p.1) {
-        Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 => Some(DstAddr {
-            ip: normalize_ip(*ip).to_string(),
-            port: 53,
-        }),
-        None => state.udp_dns_peers.get(&inode).cloned(),
+        Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 && stype == libc::SOCK_DGRAM => {
+            Some(DstAddr {
+                ip: normalize_ip(*ip).to_string(),
+                port: 53,
+            })
+        }
+        None => state
+            .dns_redirected
+            .get(&inode)
+            .map(|r| r.orig_peer.clone())
+            .or_else(|| state.udp_dns_peers.get(&inode).cloned()),
         _ => None,
     };
 
     if let Some(dst) = dns_target {
+        if state.dns_responder.is_some()
+            && let Some(r) = redirect_and_send_dns(
+                id, pid, comm, syscall, &dup, inode, domain, &dst, &payload, flags, state,
+            )
+        {
+            return r;
+        }
         let parsed_dns = dns::parse_query(&payload);
         state.push_event(Event {
             seq: 0,
@@ -1324,10 +1629,10 @@ fn process_one_msghdr(
             unix_path: None,
             bytes: Some(total_len as u64),
             tree_owned: None,
-            action: EventAction::Denied,
+            action: EventAction::Faked,
             declared: None,
         });
-        return resp_errno(id, libc::ECONNREFUSED);
+        return resp_ok(id, total_len as i64);
     }
 
     let effective_inet = match dest_pair.as_ref().map(|p| &p.1).or(peer_opt.as_ref()) {
@@ -1403,6 +1708,11 @@ fn process_one_msghdr(
             return resp_errno(id, libc::ECONNREFUSED);
         }
 
+        let dns_name = state
+            .dns_responder
+            .as_ref()
+            .and_then(|r| r.lookup_fake_ip(ip));
+        let is_quic = stype == libc::SOCK_DGRAM && port == 443;
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
@@ -1416,21 +1726,21 @@ fn process_one_msghdr(
                 ip: ip.to_string(),
                 port,
             }),
-            dns_name: None,
+            dns_name,
             qtype: None,
             sni: None,
             http_host: None,
             unix_path: None,
             bytes: Some(total_len as u64),
             tree_owned: None,
-            action: if stype == libc::SOCK_DGRAM {
+            action: if stype == libc::SOCK_DGRAM && !is_quic {
                 EventAction::Faked
             } else {
                 EventAction::Denied
             },
             declared: None,
         });
-        return if stype == libc::SOCK_DGRAM {
+        return if stype == libc::SOCK_DGRAM && !is_quic {
             resp_ok(id, total_len as i64)
         } else {
             resp_errno(id, libc::ECONNREFUSED)
@@ -1438,6 +1748,323 @@ fn process_one_msghdr(
     }
 
     resp_continue(id)
+}
+
+fn handle_recvfrom(
+    listener: &OwnedFd,
+    notif: &SeccompNotif,
+    state: &mut LoopState,
+) -> Option<SeccompNotifResp> {
+    let id = notif.id;
+    let pid = notif.pid;
+    if state.dns_redirected.is_empty() {
+        return Some(resp_continue(id));
+    }
+    let fd = notif.data.args[0] as c_int;
+    let buf_ptr = notif.data.args[1];
+    let buf_len = (notif.data.args[2] as usize).min(65_535);
+    let flags = notif.data.args[3] as c_int;
+    let src_addr_ptr = notif.data.args[4];
+    let addrlen_ptr = notif.data.args[5];
+
+    let dup = match dup_target_fd(pid, fd) {
+        Ok(d) => d,
+        Err(_) => return Some(resp_continue(id)),
+    };
+    let Ok(inode) = fd_inode(&dup) else {
+        return Some(resp_continue(id));
+    };
+    let Some(redir) = state.dns_redirected.get(&inode).cloned() else {
+        return Some(resp_continue(id));
+    };
+
+    let nonblock = (flags & libc::MSG_DONTWAIT) != 0 || fd_is_nonblock(&dup);
+    let mut recv_buf = vec![0u8; buf_len.max(1)];
+    match recv_on_behalf(&dup, &mut recv_buf[..buf_len], libc::MSG_DONTWAIT) {
+        Ok(n) => Some(finish_recvfrom_reply(
+            listener,
+            id,
+            pid,
+            buf_ptr,
+            src_addr_ptr,
+            addrlen_ptr,
+            &recv_buf[..n],
+            &redir.orig_peer_raw,
+        )),
+        Err(e)
+            if e.raw_os_error() == Some(libc::EAGAIN)
+                || e.raw_os_error() == Some(libc::EWOULDBLOCK) =>
+        {
+            if nonblock {
+                return Some(resp_errno(id, libc::EAGAIN));
+            }
+            // Wait briefly inline (loopback responder answers in ~0.1 ms).
+            if poll_readable(&dup, 10) {
+                return match recv_on_behalf(&dup, &mut recv_buf[..buf_len], libc::MSG_DONTWAIT) {
+                    Ok(n) => Some(finish_recvfrom_reply(
+                        listener,
+                        id,
+                        pid,
+                        buf_ptr,
+                        src_addr_ptr,
+                        addrlen_ptr,
+                        &recv_buf[..n],
+                        &redir.orig_peer_raw,
+                    )),
+                    Err(e2) => Some(resp_errno(id, e2.raw_os_error().unwrap_or(libc::EAGAIN))),
+                };
+            }
+            // Defer blocking wait to a scoped helper thread so the main loop never stalls.
+            let Ok(listener_dup) = listener.try_clone() else {
+                state.supervisor_faulted = true;
+                return Some(resp_errno(id, libc::EIO));
+            };
+            let handle = thread::spawn(move || {
+                loop {
+                    if !notif_id_valid(&listener_dup, id) {
+                        return;
+                    }
+                    if poll_readable(&dup, 50) {
+                        let resp = match recv_on_behalf(
+                            &dup,
+                            &mut recv_buf[..buf_len],
+                            libc::MSG_DONTWAIT,
+                        ) {
+                            Ok(n) => finish_recvfrom_reply(
+                                &listener_dup,
+                                id,
+                                pid,
+                                buf_ptr,
+                                src_addr_ptr,
+                                addrlen_ptr,
+                                &recv_buf[..n],
+                                &redir.orig_peer_raw,
+                            ),
+                            Err(err) => resp_errno(id, err.raw_os_error().unwrap_or(libc::EIO)),
+                        };
+                        let _ = notif_send(&listener_dup, &resp);
+                        return;
+                    }
+                }
+            });
+            state.recv_threads.push(handle);
+            None
+        }
+        Err(e) => Some(resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_recvfrom_reply(
+    listener: &OwnedFd,
+    id: u64,
+    pid: u32,
+    buf_ptr: u64,
+    src_addr_ptr: u64,
+    addrlen_ptr: u64,
+    data: &[u8],
+    orig_peer_raw: &[u8],
+) -> SeccompNotifResp {
+    if !notif_id_valid(listener, id) {
+        return resp_errno(id, libc::ENOENT);
+    }
+    if !data.is_empty() && write_remote_mem(pid, buf_ptr, data).is_err() {
+        return resp_errno(id, libc::EFAULT);
+    }
+    if src_addr_ptr != 0 && addrlen_ptr != 0 {
+        let Ok(cap_bytes) = read_remote_mem(pid, addrlen_ptr, 4) else {
+            return resp_errno(id, libc::EFAULT);
+        };
+        let cap = u32::from_ne_bytes(cap_bytes.try_into().unwrap()) as usize;
+        let copy_len = cap.min(orig_peer_raw.len());
+        if copy_len > 0 && write_remote_mem(pid, src_addr_ptr, &orig_peer_raw[..copy_len]).is_err()
+        {
+            return resp_errno(id, libc::EFAULT);
+        }
+        let full_len = (orig_peer_raw.len() as u32).to_ne_bytes();
+        if write_remote_mem(pid, addrlen_ptr, &full_len).is_err() {
+            return resp_errno(id, libc::EFAULT);
+        }
+    }
+    resp_ok(id, data.len() as i64)
+}
+
+fn handle_recvmsg(
+    listener: &OwnedFd,
+    notif: &SeccompNotif,
+    state: &mut LoopState,
+) -> Option<SeccompNotifResp> {
+    let id = notif.id;
+    let pid = notif.pid;
+    if state.dns_redirected.is_empty() {
+        return Some(resp_continue(id));
+    }
+    let fd = notif.data.args[0] as c_int;
+    let msg_ptr = notif.data.args[1];
+    let flags = notif.data.args[2] as c_int;
+
+    let dup = match dup_target_fd(pid, fd) {
+        Ok(d) => d,
+        Err(_) => return Some(resp_continue(id)),
+    };
+    let Ok(inode) = fd_inode(&dup) else {
+        return Some(resp_continue(id));
+    };
+    let Some(redir) = state.dns_redirected.get(&inode).cloned() else {
+        return Some(resp_continue(id));
+    };
+
+    let Ok(hdr) = read_remote_struct::<msghdr>(pid, msg_ptr) else {
+        return Some(resp_errno(id, libc::EFAULT));
+    };
+    let msg_name_addr = hdr.msg_name as usize as u64;
+    let msg_namelen = hdr.msg_namelen as usize;
+    let iovs = read_iovec_descriptors(pid, &hdr);
+    let total_cap: usize = iovs.iter().map(|(_, l)| *l).sum::<usize>().min(65_535);
+    let nonblock = (flags & libc::MSG_DONTWAIT) != 0 || fd_is_nonblock(&dup);
+    let mut recv_buf = vec![0u8; total_cap.max(1)];
+
+    match recv_on_behalf(&dup, &mut recv_buf[..total_cap], libc::MSG_DONTWAIT) {
+        Ok(n) => Some(finish_recvmsg_reply(
+            listener,
+            id,
+            pid,
+            msg_ptr,
+            msg_name_addr,
+            msg_namelen,
+            &iovs,
+            &recv_buf[..n],
+            &redir.orig_peer_raw,
+        )),
+        Err(e)
+            if e.raw_os_error() == Some(libc::EAGAIN)
+                || e.raw_os_error() == Some(libc::EWOULDBLOCK) =>
+        {
+            if nonblock {
+                return Some(resp_errno(id, libc::EAGAIN));
+            }
+            if poll_readable(&dup, 10) {
+                return match recv_on_behalf(&dup, &mut recv_buf[..total_cap], libc::MSG_DONTWAIT) {
+                    Ok(n) => Some(finish_recvmsg_reply(
+                        listener,
+                        id,
+                        pid,
+                        msg_ptr,
+                        msg_name_addr,
+                        msg_namelen,
+                        &iovs,
+                        &recv_buf[..n],
+                        &redir.orig_peer_raw,
+                    )),
+                    Err(e2) => Some(resp_errno(id, e2.raw_os_error().unwrap_or(libc::EAGAIN))),
+                };
+            }
+            let Ok(listener_dup) = listener.try_clone() else {
+                state.supervisor_faulted = true;
+                return Some(resp_errno(id, libc::EIO));
+            };
+            let handle = thread::spawn(move || {
+                loop {
+                    if !notif_id_valid(&listener_dup, id) {
+                        return;
+                    }
+                    if poll_readable(&dup, 50) {
+                        let resp = match recv_on_behalf(
+                            &dup,
+                            &mut recv_buf[..total_cap],
+                            libc::MSG_DONTWAIT,
+                        ) {
+                            Ok(n) => finish_recvmsg_reply(
+                                &listener_dup,
+                                id,
+                                pid,
+                                msg_ptr,
+                                msg_name_addr,
+                                msg_namelen,
+                                &iovs,
+                                &recv_buf[..n],
+                                &redir.orig_peer_raw,
+                            ),
+                            Err(err) => resp_errno(id, err.raw_os_error().unwrap_or(libc::EIO)),
+                        };
+                        let _ = notif_send(&listener_dup, &resp);
+                        return;
+                    }
+                }
+            });
+            state.recv_threads.push(handle);
+            None
+        }
+        Err(e) => Some(resp_errno(id, e.raw_os_error().unwrap_or(libc::EIO))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_recvmsg_reply(
+    listener: &OwnedFd,
+    id: u64,
+    pid: u32,
+    msg_ptr: u64,
+    msg_name_addr: u64,
+    msg_namelen: usize,
+    iovs: &[(u64, usize)],
+    data: &[u8],
+    orig_peer_raw: &[u8],
+) -> SeccompNotifResp {
+    if !notif_id_valid(listener, id) {
+        return resp_errno(id, libc::ENOENT);
+    }
+    let mut off = 0usize;
+    for &(base, len) in iovs {
+        if off >= data.len() {
+            break;
+        }
+        let take = len.min(data.len() - off);
+        if take > 0 && write_remote_mem(pid, base, &data[off..off + take]).is_err() {
+            return resp_errno(id, libc::EFAULT);
+        }
+        off += take;
+    }
+    if msg_name_addr != 0 && msg_namelen > 0 {
+        let copy_len = msg_namelen.min(orig_peer_raw.len());
+        if copy_len > 0 && write_remote_mem(pid, msg_name_addr, &orig_peer_raw[..copy_len]).is_err()
+        {
+            return resp_errno(id, libc::EFAULT);
+        }
+        let namelen_off = std::mem::offset_of!(msghdr, msg_namelen) as u64;
+        let full_len = (orig_peer_raw.len() as u32).to_ne_bytes();
+        let _ = write_remote_mem(pid, msg_ptr + namelen_off, &full_len);
+    }
+    resp_ok(id, data.len() as i64)
+}
+
+fn poll_readable(fd: &OwnedFd, timeout_ms: c_int) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: pfd references a valid open descriptor for timeout_ms milliseconds.
+    unsafe { libc::poll(&mut pfd, 1, timeout_ms) > 0 && (pfd.revents & libc::POLLIN) != 0 }
+}
+
+fn read_iovec_descriptors(pid: u32, hdr: &msghdr) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    let count = hdr.msg_iovlen.min(16);
+    if hdr.msg_iov.is_null() || count == 0 {
+        return out;
+    }
+    let iov_size = std::mem::size_of::<iovec>() as u64;
+    let base = hdr.msg_iov as usize as u64;
+    for i in 0..count {
+        let Ok(iov) = read_remote_struct::<iovec>(pid, base + (i as u64) * iov_size) else {
+            break;
+        };
+        if !iov.iov_base.is_null() && iov.iov_len > 0 {
+            out.push((iov.iov_base as usize as u64, iov.iov_len));
+        }
+    }
+    out
 }
 
 fn read_iovec_bytes(pid: u32, hdr: &msghdr) -> (Vec<u8>, usize) {

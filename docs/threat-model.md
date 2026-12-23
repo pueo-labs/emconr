@@ -96,6 +96,18 @@ beacons can fire minutes after start; one reported cadence is every ten
 minutes [51]. Use soak mode for long-running services. A `silent` verdict is
 not proof that the program never sends data. Receipts say so in `limits`.
 
+### `process_vm_writev`, `getpeername`, and cached fake addresses
+
+To deliver immediate in-supervisor DNS replies with the original server's
+source address, the supervisor writes reply bytes and the rewritten `src_addr`
+or `msg_name` into the subject via `process_vm_writev`, which enforces the same
+ptrace access check as `process_vm_readv` [4] [74]. Because inet sockets are
+redirected to loopback listeners without `CONTINUE` [2] [87], `getpeername` on
+a redirected socket observes the loopback endpoint rather than the original
+address. Subjects that cache `198.18.0.0/15` fake addresses on disk across runs
+may connect to a stale fake IP; emconr still sinks/refuses and records those
+attempts (with `dns_name` unset) rather than dropping them.
+
 ### Kernel and environment
 
 - Kernel 5.6 or newer for the default mode [3].
