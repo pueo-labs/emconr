@@ -6,13 +6,14 @@ emconr will run a program with the network unplugged but pretending to work,
 record every host it tries to reach, and fail CI on anything you did not
 declare. Nothing leaves the machine. No root. One static binary.
 
-> **Status: early development (pre-release).** Core `seccomp` mode
-> (`doctor`, `run`, `check`, `explain`, `demo`), `EGRESS.toml` v1, receipt v1,
-> `--intoto` wrapping, DNS question capture, default refusal of built-in
-> delegating resolver Unix sockets, `loopback = "tree"`, CI marker stripping,
-> and the 15-row false-silent corpus are implemented. In-supervisor DNS
-> answering, sink mode, soak mode, and the MCP server remain planned. No
-> release exists yet.
+> **Status: early development (pre-release).** `seccomp` mode, unprivileged
+> in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `explain`,
+> `demo`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor DNS
+> answering (with source-address rewrite), TLS SNI and HTTP `Host` capture,
+> default refusal of built-in delegating resolver Unix sockets,
+> `loopback = "tree"`, CI marker stripping, and the 15-row false-silent corpus
+> are implemented. Soak mode, the MCP server, and the optional
+> namespace+smoltcp sink remain planned. No release exists yet.
 
 ```text
 $ emconr run -- ./myapp sync                       # planned

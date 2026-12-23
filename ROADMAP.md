@@ -11,15 +11,17 @@ receipt, needs no root, and nothing leaves the machine.
 - Research, design, formats, and JSON Schemas (`schemas/`) are written.
 - Core Rust CLI is implemented (`doctor`, `run`, `check`, `explain`, `demo`):
   hand-written classic BPF filter, seccomp user-notification supervisor,
-  canary self-test, DNS question capture, built-in refusal of delegating
-  resolver Unix sockets (`/run/systemd/resolve/io.systemd.Resolve`,
-  `/run/nscd/socket`, `/run/avahi-daemon/socket`), `loopback = "tree"` with
-  on-behalf `bind`/`listen`/`connect`, non-loopback `listen` refusal, CI
-  marker stripping, fail-closed supervisor fault handling, the 15-row
-  false-silent corpus (`tests/false_silent.rs`), `EGRESS.toml` parser,
-  receipt v1 JSON writer, and `--intoto` Statement wrapper.
-- In-supervisor DNS responder and sink (`#3`), soak mode, and MCP server
-  remain planned.
+  canary self-test, in-supervisor IPv4+IPv6 DNS responder with source-address
+  rewrite (`NXDOMAIN` in `seccomp`; unique `198.18.0.0/15` fake `A` IP and
+  `NODATA` for `AAAA`/`HTTPS`/`SVCB` in `sink`/`both`), unprivileged loopback
+  TCP sink (multi-segment TLS SNI and HTTP `Host` capture, UDP 443 refused by
+  name), built-in refusal of delegating resolver Unix sockets, `loopback =
+  "tree"` with on-behalf `bind`/`listen`/`connect`, non-loopback `listen`
+  refusal, CI marker stripping, fail-closed supervisor fault handling, the
+  15-row false-silent corpus (`tests/false_silent.rs`), resolver matrix tests
+  (`tests/resolver_matrix.rs`), `EGRESS.toml` parser, receipt v1 JSON writer,
+  and `--intoto` Statement wrapper.
+- Soak mode, MCP server, and optional namespace+smoltcp sink remain planned.
 - No release exists yet.
 
 ## Milestones
@@ -58,7 +60,8 @@ README status in the same change.
 - [ ] A recorded terminal session for the README.
 
 ### 5. DNS names, Unix sockets, io_uring
-- [x] DNS question capture on port 53 (in-supervisor answering planned next).
+- [x] In-supervisor DNS responder with source-address rewrite (`NXDOMAIN` in
+      `seccomp`, fake `A` + `NODATA` for `AAAA`/`HTTPS`/`SVCB` in `sink`/`both`).
 - [x] Loopback port 53 treated as egress.
 - [x] Unix socket destinations recorded and matchable; built-in delegating
       resolver sockets refused and recorded by default.
@@ -69,9 +72,10 @@ README status in the same change.
 - [ ] `EGRESS.toml` added to the maintainer's other local-first tools.
 
 ### 7. Sink mode
-- [ ] User and network namespace, TUN, smoltcp AnyIP.
-- [ ] Fake DNS, on-demand TCP listeners, SNI and Host capture, UDP records.
-- [ ] Clear `unavailable` reporting under the Ubuntu restriction.
+- [x] Unprivileged in-supervisor fake DNS (`198.18.0.0/15`), TCP sink
+      listener, multi-segment SNI and HTTP `Host` capture, UDP 443 refusal by
+      name (Decision 19; works without user namespaces).
+- [ ] Optional namespace, TUN, and smoltcp AnyIP backend (deferred).
 
 ### 8. Soak
 - [ ] `--duration` for long-running services, with periodic summaries.

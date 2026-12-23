@@ -112,3 +112,10 @@ time). Counts change; treat them as a snapshot.
 80. NVIDIA NeMo Guardrails v0.22.0 telemetry documentation (checked 2026-12-22). https://docs.nvidia.com/nemo/guardrails/v0.22.0/resources/telemetry
 81. Subtrace engine panic safe mode (`cmd/run/engine/engine.go`, checked 2026-12-22). https://github.com/subtrace/subtrace/blob/e3e3546b367ecc23d5fe5642491526ee969a6ff2/cmd/run/engine/engine.go#L227-L266
 82. sandlock network module split (`crates/sandlock-core/src/network/mod.rs`, checked 2026-12-22). https://github.com/multikernel/sandlock/blob/ffe7ff2c56e61b12b1194988c53fc97e6a8566d7/crates/sandlock-core/src/network/mod.rs#L1-L21
+83. c-ares source address check (`src/lib/ares_conn.c#L269`, checked 2026-12-22). https://github.com/c-ares/c-ares/blob/651e32331f388253b4e4525431bee9f3d4e40ddf/src/lib/ares_conn.c#L269
+84. RFC 2544, Benchmarking Methodology for Network Interconnect Devices (`198.18.0.0/15`). https://www.rfc-editor.org/rfc/rfc2544.html
+85. RFC 9849, TLS Encrypted Client Hello (ECH, 2026-03). https://www.rfc-editor.org/rfc/rfc9849.html
+86. bypass4netns paper (`arXiv:2402.00365`, 2024). https://arxiv.org/abs/2402.00365
+87. sandlock on-behalf connect (`crates/sandlock-core/src/network/connect.rs#L22-L33`, checked 2026-12-22). https://github.com/multikernel/sandlock/blob/ffe7ff2c56e61b12b1194988c53fc97e6a8566d7/crates/sandlock-core/src/network/connect.rs#L22-L33
+88. Subtrace socket stack notes (`cmd/run/socket/socket.go#L296-L360`, checked 2026-12-22). https://github.com/subtrace/subtrace/blob/e3e3546b367ecc23d5fe5642491526ee969a6ff2/cmd/run/socket/socket.go#L296-L360
+89. Harden-Runner DNS proxy sinkhole (`dnsproxy.go#L187-L262`, checked 2026-12-22). https://github.com/step-security/agent/blob/7c29a9409b6586319880e44f5a3c81427fb55228/dnsproxy.go#L187-L262

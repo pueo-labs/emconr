@@ -176,6 +176,130 @@ pub fn connect_on_behalf(fd: &OwnedFd, raw_addr: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Queries `SO_DOMAIN` (e.g. `AF_INET`, `AF_INET6`, `AF_UNIX`) on a duplicated socket.
+pub fn socket_domain(fd: &OwnedFd) -> io::Result<c_int> {
+    let mut val: c_int = 0;
+    let mut len: socklen_t = std::mem::size_of::<c_int>() as socklen_t;
+    // SAFETY: fd is open, val/len point to properly sized writable storage.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_DOMAIN,
+            (&mut val as *mut c_int).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(val)
+}
+
+/// Returns true if the open file description has `O_NONBLOCK` set.
+pub fn fd_is_nonblock(fd: &OwnedFd) -> bool {
+    // SAFETY: F_GETFL takes no extra arguments on an open descriptor.
+    let fl = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    fl >= 0 && (fl & libc::O_NONBLOCK) != 0
+}
+
+/// Executes `recv` on a duplicated socket descriptor.
+pub fn recv_on_behalf(fd: &OwnedFd, buf: &mut [u8], flags: c_int) -> io::Result<usize> {
+    // SAFETY: fd is open and buf is valid writable memory.
+    let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), flags) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n as usize)
+}
+
+/// Encodes a `SocketAddr` into raw Linux `sockaddr_in` or `sockaddr_in6` bytes.
+pub fn encode_sockaddr(addr: std::net::SocketAddr) -> Vec<u8> {
+    match addr {
+        std::net::SocketAddr::V4(v4) => {
+            let sa = libc::sockaddr_in {
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: v4.port().to_be(),
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from(*v4.ip()).to_be(),
+                },
+                sin_zero: [0; 8],
+            };
+            // SAFETY: sockaddr_in is plain old data with no uninitialized padding read needed.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&sa as *const libc::sockaddr_in).cast::<u8>(),
+                    std::mem::size_of::<libc::sockaddr_in>(),
+                )
+            };
+            bytes.to_vec()
+        }
+        std::net::SocketAddr::V6(v6) => {
+            let sa = libc::sockaddr_in6 {
+                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                sin6_port: v6.port().to_be(),
+                sin6_flowinfo: v6.flowinfo(),
+                sin6_addr: libc::in6_addr {
+                    s6_addr: v6.ip().octets(),
+                },
+                sin6_scope_id: v6.scope_id(),
+            };
+            // SAFETY: sockaddr_in6 is plain old data.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&sa as *const libc::sockaddr_in6).cast::<u8>(),
+                    std::mem::size_of::<libc::sockaddr_in6>(),
+                )
+            };
+            bytes.to_vec()
+        }
+    }
+}
+
+/// Encodes `(ip, port)` matching the socket's address family (`AF_INET6` maps IPv4
+/// to `::ffff:a.b.c.d` so source-address rewrites match dual-stack sockets).
+pub fn encode_sockaddr_for_domain(
+    ip: std::net::IpAddr,
+    port: u16,
+    domain: c_int,
+) -> std::net::SocketAddr {
+    match (ip, domain) {
+        (std::net::IpAddr::V4(v4), libc::AF_INET6) => {
+            std::net::SocketAddr::new(std::net::IpAddr::V6(v4.to_ipv6_mapped()), port)
+        }
+        (addr, _) => std::net::SocketAddr::new(addr, port),
+    }
+}
+
+/// Ensures `fd` has a bound loopback ephemeral address matching `domain`, and
+/// returns its normalized local `SocketAddr`.
+pub fn ensure_bound_loopback(fd: &OwnedFd, domain: c_int) -> io::Result<std::net::SocketAddr> {
+    if let Ok(local_raw) = socket_local_bytes(fd)
+        && let Some(super::sockaddr::ParsedSockAddr::Inet { ip, port }) =
+            super::sockaddr::parse_sockaddr(&local_raw)
+        && port != 0
+    {
+        return Ok(std::net::SocketAddr::new(ip, port));
+    }
+    let bind_addr = if domain == libc::AF_INET6 {
+        std::net::SocketAddr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 0)
+    } else {
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0)
+    };
+    let raw = encode_sockaddr(bind_addr);
+    bind_on_behalf(fd, &raw)?;
+    let local_raw = socket_local_bytes(fd)?;
+    match super::sockaddr::parse_sockaddr(&local_raw) {
+        Some(super::sockaddr::ParsedSockAddr::Inet { ip, port }) => {
+            Ok(std::net::SocketAddr::new(ip, port))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected local address after ephemeral loopback bind",
+        )),
+    }
+}
+
 /// Executes `sendto` on a duplicated socket descriptor using supervisor-owned buffers.
 pub fn sendto_on_behalf(
     fd: &OwnedFd,

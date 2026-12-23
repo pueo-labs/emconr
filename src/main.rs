@@ -14,7 +14,7 @@ use emconr::report::{
     format_doctor_text, format_explain_event, format_receipt_text, should_use_color,
 };
 use emconr::supervise::{
-    RunConfig,
+    DnsMode, RunConfig,
     canary::run_internal_canary_child,
     doctor::{kernel_release, run_doctor},
     run_command,
@@ -48,12 +48,29 @@ impl From<ModeArg> for RunMode {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum DnsModeArg {
+    Answer,
+    FakeNoReply,
+}
+
+impl From<DnsModeArg> for DnsMode {
+    fn from(d: DnsModeArg) -> Self {
+        match d {
+            DnsModeArg::Answer => DnsMode::AnswerInSupervisor,
+            DnsModeArg::FakeNoReply => DnsMode::FakeNoReply,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Run a command under emconr and write a receipt
     Run {
         #[arg(long, value_enum)]
         mode: Option<ModeArg>,
+        #[arg(long, value_enum, hide = true, default_value = "answer")]
+        dns_mode: DnsModeArg,
         #[arg(long)]
         duration: Option<String>,
         #[arg(long)]
@@ -117,6 +134,7 @@ fn main() -> ExitCode {
         Commands::Demo { json } => cmd_demo(json),
         Commands::Run {
             mode,
+            dns_mode,
             duration,
             manifest,
             receipt,
@@ -128,6 +146,7 @@ fn main() -> ExitCode {
             cmd,
         } => cmd_run(RunArgs {
             mode: mode.map(Into::into),
+            dns_mode: dns_mode.into(),
             duration,
             manifest,
             receipt,
@@ -161,6 +180,7 @@ fn main() -> ExitCode {
 
 struct RunArgs {
     mode: Option<RunMode>,
+    dns_mode: DnsMode,
     duration: Option<String>,
     manifest: Option<PathBuf>,
     receipt: Option<PathBuf>,
@@ -245,6 +265,7 @@ fn cmd_demo(json: bool) -> i32 {
         keep_ci_env: false,
         duration: std::time::Duration::from_secs(10),
         mode: RunMode::Seccomp,
+        dns_mode: DnsMode::AnswerInSupervisor,
         manifest: manifest.clone(),
         run_canary: true,
         inject_handler_panic: false,
@@ -317,6 +338,7 @@ fn cmd_run(args: RunArgs) -> i32 {
         keep_ci_env: args.keep_ci_env,
         duration,
         mode,
+        dns_mode: args.dns_mode,
         manifest,
         run_canary: true,
         inject_handler_panic: false,
@@ -437,6 +459,7 @@ fn cmd_check(
             keep_ci_env,
             duration,
             mode,
+            dns_mode: DnsMode::AnswerInSupervisor,
             manifest: manifest.clone(),
             run_canary: true,
             inject_handler_panic: false,

@@ -92,6 +92,8 @@ bytes.
 - `events[].declared`: the `allow[].id` that matched, or `null`.
 - `events[]` may also carry `qtype`, `sni`, `http_host`, `unix_path`,
   `bytes`, and `tree_owned`.
+- `fake_ip_map`: name-to-fake-IPv4 (`198.18.0.0/15`) mappings allocated during
+  `sink` and `both` runs (omitted when empty).
 - `verdict`: `silent`, `matches_declared`, `undeclared_egress`, or
   `inconclusive`.
 - `limits`: plain-language statements of what the run did not cover,

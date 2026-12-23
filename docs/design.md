@@ -1,8 +1,10 @@
 # Design
 
-Status: core seccomp mode, `doctor`, `check`, `explain`, `demo`, DNS
-question capture, and built-in resolver socket refusal are implemented.
-Optional sink mode, soak mode, and MCP server remain planned. Bracketed
+Status: `seccomp` mode, unprivileged in-supervisor `sink` and `both` modes,
+`doctor`, `run`, `check`, `explain`, `demo`, DNS answering with source-address
+rewrite, built-in resolver socket refusal, `loopback = "tree"`, CI marker
+stripping, and the 15-row false-silent corpus are implemented. Soak mode, the
+MCP server, and the optional namespace+smoltcp sink remain planned. Bracketed
 numbers point to [references.md](references.md).
 
 ## Goals
@@ -54,10 +56,18 @@ numbers point to [references.md](references.md).
    - Descriptor lookup faults and handler panics fail closed to
      `inconclusive` (exit 2) rather than continuing [81].
    - UDP to port 53 (including loopback port 53), or a send on such a socket:
-     DNS question recorded and refused with `ECONNREFUSED` (in-supervisor
-     answering is planned next).
-   - Any other destination: `ECONNREFUSED` for `connect`, fake success for
-     datagram sends. Recorded.
+     redirected on the subject's own socket to the in-supervisor IPv4+IPv6 UDP
+     responder (no `CONTINUE`), which records the DNS question name and replies
+     immediately (`NXDOMAIN` in `seccomp` mode; unique `198.18.0.0/15` fake `A`
+     address [84] plus `NODATA` for `AAAA`, `HTTPS`, and `SVCB` [85] in `sink`
+     and `both` modes). `recvfrom` and `recvmsg` on redirected sockets rewrite
+     the source address to the original server via `process_vm_writev` so
+     strict resolvers such as c-ares [83] and hickory-resolver accept the reply.
+   - Any other non-local destination: in `seccomp` mode, `ECONNREFUSED` for
+     `connect` and UDP port 443, fake success for other datagram sends. In
+     `sink`/`both` mode, TCP connects redirect to the in-supervisor loopback
+     listener to capture TLS ClientHello SNI and HTTP `Host` before closing,
+     and UDP port 443 is refused by name. Recorded.
 5. When the command exits, or the duration ends, emconr writes the report and
    the receipt.
 
@@ -68,23 +78,25 @@ Kernel floor: 5.6 (`pidfd_getfd`) [3]. With 5.19 or newer, emconr will also
 set `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` [1] so signals do not interrupt
 a pending notification in confusing ways.
 
-### `sink` (optional)
+### `sink` (in-supervisor, unprivileged)
 
-1. emconr creates a user and network namespace [6] and a TUN device in it.
-2. A user-space stack (smoltcp) runs on the TUN device with AnyIP [16] and a
-   default route through its own address, so it accepts every destination.
-3. A fake DNS responder answers A queries with addresses from a private
-   range and remembers the mapping. AAAA queries get an empty answer.
-4. TCP listeners are created on demand when the first SYN for a port is seen.
-   The first bytes are parsed for a TLS ClientHello SNI or an HTTP Host
-   header, then the connection is closed.
-5. UDP datagrams to ports other than 53 are recorded and dropped. QUIC is
-   recorded by destination only; it is never decrypted.
+Runs inside the same seccomp supervisor without root, TUN devices, or user
+namespaces (so it works under Ubuntu 24.04 AppArmor restrictions [12] [13]):
 
-On Ubuntu 24.04 with AppArmor installed, unprivileged programs get no
-capabilities inside a new user namespace [12] [13], so sink mode reports
-`unavailable` with that reason instead of failing silently. `emconr doctor`
-explains the options.
+1. The in-supervisor UDP DNS responder answers `A` queries with unique
+   addresses from `198.18.0.0/15` [84] [89] and records the mapping in
+   `fake_ip_map`. `AAAA`, `HTTPS` (65), and `SVCB` (64) receive `NODATA`
+   (withholding ECH keys [85]).
+2. Non-local TCP connects (to fake addresses or literal IPs) redirect on the
+   subject's own socket to an in-supervisor loopback TCP listener (IPv4 and
+   IPv6). The listener reads up to 16 KiB across segments to parse TLS
+   ClientHello SNI or HTTP `Host`, records the `sunk` event correlated with
+   `fake_ip_map`, and closes. Nothing is forwarded.
+3. UDP datagrams to port 443 (QUIC) are recorded by fake-IP name and refused
+   with `ECONNREFUSED` so HTTP/3 falls back to TCP.
+
+The earlier namespace + smoltcp AnyIP sink design is demoted to optional and
+deferred (Decision 19).
 
 ### `both`
 
