@@ -11,8 +11,8 @@ use emconr::model::{
     generate_starter_manifest, parse_duration, sha256_bytes,
 };
 use emconr::report::{
-    format_diff_markdown, format_diff_text, format_doctor_text, format_explain_event,
-    format_receipt_text, should_use_color,
+    format_check_markdown, format_diff_markdown, format_diff_text, format_doctor_text,
+    format_explain_event, format_receipt_text, should_use_color,
 };
 use emconr::runner::{execute_and_build_receipt, load_receipt_file};
 use emconr::supervise::{
@@ -91,14 +91,20 @@ enum Commands {
         #[arg(last = true, required = true)]
         cmd: Vec<String>,
     },
-    /// Run every [[scenario]] in EGRESS.toml
+    /// Run every [[scenario]] in EGRESS.toml (or one with --scenario)
     Check {
         #[arg(default_value = "EGRESS.toml")]
         manifest: PathBuf,
         #[arg(long)]
+        scenario: Option<String>,
+        #[arg(long)]
         receipt_dir: Option<PathBuf>,
         #[arg(long)]
+        intoto: bool,
+        #[arg(long)]
         json: bool,
+        #[arg(long)]
+        markdown: bool,
         #[arg(long)]
         keep_argv: bool,
         #[arg(long)]
@@ -231,17 +237,23 @@ fn main() -> ExitCode {
         }),
         Commands::Check {
             manifest,
+            scenario,
             receipt_dir,
+            intoto,
             json,
+            markdown,
             keep_argv,
             keep_ci_env,
-        } => cmd_check(
-            &manifest,
-            receipt_dir.as_deref(),
+        } => cmd_check(CheckArgs {
+            manifest_path: &manifest,
+            scenario_filter: scenario.as_deref(),
+            receipt_dir: receipt_dir.as_deref(),
+            intoto,
             json,
+            markdown,
             keep_argv,
             keep_ci_env,
-        ),
+        }),
     };
     ExitCode::from(code.clamp(0, 255) as u8)
 }
@@ -555,7 +567,7 @@ fn cmd_run(args: RunArgs) -> i32 {
         run_canary: true,
         inject_handler_panic: false,
         inject_unknown_fd_fault: false,
-        capture_stdout: false,
+        capture_stdout: args.json,
         forward_stdout: !args.json,
         summary_interval,
     };
@@ -616,14 +628,19 @@ fn cmd_run(args: RunArgs) -> i32 {
     receipt.verdict.exit_code()
 }
 
-fn cmd_check(
-    manifest_path: &Path,
-    receipt_dir: Option<&Path>,
+struct CheckArgs<'a> {
+    manifest_path: &'a Path,
+    scenario_filter: Option<&'a str>,
+    receipt_dir: Option<&'a Path>,
+    intoto: bool,
     json: bool,
+    markdown: bool,
     keep_argv: bool,
     keep_ci_env: bool,
-) -> i32 {
-    let (manifest, raw) = match Manifest::from_file(manifest_path) {
+}
+
+fn cmd_check(args: CheckArgs<'_>) -> i32 {
+    let (manifest, raw) = match Manifest::from_file(args.manifest_path) {
         Ok(pair) => pair,
         Err(e) => {
             eprintln!("emconr: {e}");
@@ -637,26 +654,46 @@ fn cmd_check(
     if manifest.scenario.is_empty() {
         eprintln!(
             "emconr: {} defines no [[scenario]] entries",
-            manifest_path.display()
+            args.manifest_path.display()
         );
         return 3;
     }
 
+    let selected: Vec<_> = match args.scenario_filter {
+        Some(name) => {
+            let matches: Vec<_> = manifest
+                .scenario
+                .iter()
+                .filter(|s| s.name == name)
+                .collect();
+            if matches.is_empty() {
+                eprintln!(
+                    "emconr: scenario '{name}' not found in {}",
+                    args.manifest_path.display()
+                );
+                return 3;
+            }
+            matches
+        }
+        None => manifest.scenario.iter().collect(),
+    };
+
     let manifest_info = ManifestInfo {
-        path: manifest_path.to_string_lossy().into_owned(),
+        path: args.manifest_path.to_string_lossy().into_owned(),
         sha256: sha256_bytes(&raw),
     };
 
-    if let Some(dir) = receipt_dir
+    if let Some(dir) = args.receipt_dir
         && let Err(e) = std::fs::create_dir_all(dir)
     {
         eprintln!("emconr: failed to create {}: {e}", dir.display());
         return 3;
     }
 
+    let quiet_stdout = args.json || args.markdown;
     let mut worst_code = 0i32;
     let mut all_receipts = Vec::new();
-    for sc in &manifest.scenario {
+    for sc in selected {
         let mode = sc.mode.unwrap_or(manifest.defaults.mode);
         let dur_str = sc
             .duration
@@ -683,7 +720,7 @@ fn cmd_check(
             },
             None => None,
         };
-        let capture_stdout = json
+        let capture_stdout = quiet_stdout
             || sc
                 .workflow
                 .as_ref()
@@ -691,7 +728,7 @@ fn cmd_check(
         let cfg = RunConfig {
             argv: sc.run.clone(),
             env_overrides: sc.env.clone(),
-            keep_ci_env,
+            keep_ci_env: args.keep_ci_env,
             duration,
             mode,
             dns_mode: DnsMode::AnswerInSupervisor,
@@ -700,7 +737,7 @@ fn cmd_check(
             inject_handler_panic: false,
             inject_unknown_fd_fault: false,
             capture_stdout,
-            forward_stdout: !json,
+            forward_stdout: !quiet_stdout,
             summary_interval,
         };
         let receipt = match execute_and_build_receipt(
@@ -710,7 +747,7 @@ fn cmd_check(
             manifest.subject.name.clone(),
             sc.expect,
             sc.workflow.as_ref(),
-            keep_argv,
+            args.keep_argv,
             dur_str,
         ) {
             Ok(r) => r,
@@ -719,31 +756,53 @@ fn cmd_check(
                 return 2;
             }
         };
-        if let Some(dir) = receipt_dir {
+        if let Some(dir) = args.receipt_dir {
             let file = dir.join(format!("{}.json", sc.name));
-            if let Ok(s) = serde_json::to_string_pretty(&receipt) {
-                let _ = std::fs::write(&file, s);
+            let serialized = if args.intoto {
+                serde_json::to_string_pretty(&receipt.clone().wrap_intoto())
+            } else {
+                serde_json::to_string_pretty(&receipt)
+            };
+            match serialized {
+                Ok(s) => {
+                    if let Err(e) = std::fs::write(&file, s) {
+                        eprintln!("emconr: failed to write {}: {e}", file.display());
+                        return 2;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("emconr: failed to serialize receipt for '{}': {e}", sc.name);
+                    return 2;
+                }
             }
         }
         let code = combined_exit_code(receipt.verdict, &receipt.workflow);
         if code == 2 || (code == 1 && worst_code == 0) {
             worst_code = code;
         }
-        if json {
+        if quiet_stdout {
             all_receipts.push(receipt);
         } else {
             println!("scenario: {}", sc.name);
             print!("{}", format_receipt_text(&receipt, should_use_color()));
         }
     }
-    if json {
-        match serde_json::to_string_pretty(&all_receipts) {
+    if args.json {
+        let serialized = if args.intoto {
+            let stmts: Vec<_> = all_receipts.into_iter().map(|r| r.wrap_intoto()).collect();
+            serde_json::to_string_pretty(&stmts)
+        } else {
+            serde_json::to_string_pretty(&all_receipts)
+        };
+        match serialized {
             Ok(s) => println!("{s}"),
             Err(e) => {
                 eprintln!("emconr: failed to serialize receipts: {e}");
                 return 2;
             }
         }
+    } else if args.markdown {
+        print!("{}", format_check_markdown(&all_receipts));
     }
     worst_code
 }

@@ -101,6 +101,7 @@ pub fn execute_and_build_receipt(
         None => WorkflowResult::not_asserted(),
     };
     let exe_sha = sha256_file(&out.resolved_exe).unwrap_or_else(|_| "unknown".to_string());
+    let interpreter = detect_shebang_interpreter(&out.resolved_exe);
 
     let mut limits = vec![
         format!("covers code paths exercised during {dur_str}"),
@@ -148,7 +149,7 @@ pub fn execute_and_build_receipt(
             name: subject_name,
             path: cfg.argv[0].clone(),
             sha256: exe_sha,
-            interpreter: None,
+            interpreter,
             argv: if keep_argv {
                 ArgvField::Args(cfg.argv.clone())
             } else {
@@ -248,6 +249,34 @@ pub fn run_named_scenario(
         dur_str,
     )
     .map_err(|e| format!("scenario '{scenario_name}' failed to execute: {e}"))
+}
+
+/// Detects the interpreter from a `#!` shebang header on script executables.
+pub fn detect_shebang_interpreter(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 256];
+    let n = file.read(&mut buf).ok()?;
+    let slice = &buf[..n];
+    let rest = slice.strip_prefix(b"#!")?;
+    let line_end = rest
+        .iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+        .unwrap_or(rest.len());
+    let line = std::str::from_utf8(&rest[..line_end]).ok()?.trim();
+    let mut parts = line.split_ascii_whitespace();
+    let first = parts.next()?;
+    let is_env = first == "env" || first.ends_with("/env");
+    if is_env {
+        for tok in parts {
+            if tok == "-S" || tok.starts_with('-') {
+                continue;
+            }
+            return Some(tok.to_string());
+        }
+        return Some(first.to_string());
+    }
+    Some(first.to_string())
 }
 
 /// Returns true when `argv` invokes a common test runner whose coverage may

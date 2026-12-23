@@ -373,7 +373,7 @@ fn write_raw_errno(fd: c_int, err: c_int) {
     }
 }
 
-fn kill_and_reap(pid: libc::pid_t) {
+pub(crate) fn kill_and_reap(pid: libc::pid_t) {
     // SAFETY: Terminating and reaping the child we just forked.
     unsafe {
         let _ = libc::kill(-pid, libc::SIGKILL);

@@ -115,7 +115,7 @@ impl FakeIpAllocator {
 
 pub struct DnsResponder {
     pub v4_addr: SocketAddr,
-    pub v6_addr: SocketAddr,
+    pub v6_addr: Option<SocketAddr>,
     client_map: Arc<Mutex<HashMap<SocketAddr, DnsClientMeta>>>,
     allocator: Arc<Mutex<FakeIpAllocator>>,
     seen_pids: Arc<Mutex<HashSet<u32>>>,
@@ -136,9 +136,23 @@ impl DnsResponder {
         let v4_addr = v4.local_addr()?;
         v4.set_read_timeout(Some(Duration::from_millis(20)))?;
 
-        let v6 = UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0))?;
-        let v6_addr = v6.local_addr()?;
-        v6.set_read_timeout(Some(Duration::from_millis(20)))?;
+        let (v6, v6_addr) =
+            match UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0)) {
+                Ok(sock) => {
+                    let addr = sock.local_addr()?;
+                    sock.set_read_timeout(Some(Duration::from_millis(20)))?;
+                    (Some(sock), Some(addr))
+                }
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EADDRNOTAVAIL | libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)
+                    ) =>
+                {
+                    (None, None)
+                }
+                Err(e) => return Err(e),
+            };
 
         let client_map: Arc<Mutex<HashMap<SocketAddr, DnsClientMeta>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -147,7 +161,7 @@ impl DnsResponder {
         let stop = Arc::new(AtomicBool::new(false));
 
         let mut threads = Vec::new();
-        for sock in [v4, v6] {
+        for sock in std::iter::once(v4).chain(v6) {
             let cmap = Arc::clone(&client_map);
             let alloc = Arc::clone(&allocator);
             let spids = Arc::clone(&seen_pids);
@@ -170,8 +184,10 @@ impl DnsResponder {
     }
 
     pub fn addr_for_domain(&self, domain: libc::c_int) -> SocketAddr {
-        if domain == libc::AF_INET6 {
-            self.v6_addr
+        if domain == libc::AF_INET6
+            && let Some(addr) = self.v6_addr
+        {
+            addr
         } else {
             self.v4_addr
         }
@@ -210,8 +226,10 @@ impl DnsResponder {
         if let Ok(w4) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)) {
             let _ = w4.send_to(&[], self.v4_addr);
         }
-        if let Ok(w6) = UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0)) {
-            let _ = w6.send_to(&[], self.v6_addr);
+        if let Some(v6_addr) = self.v6_addr
+            && let Ok(w6) = UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0))
+        {
+            let _ = w6.send_to(&[], v6_addr);
         }
         for t in self.threads.drain(..) {
             let _ = t.join();

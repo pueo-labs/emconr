@@ -122,3 +122,13 @@ saying so. Bracketed numbers point to [references.md](references.md).
     `run_scenario` is hidden and refused unless started with `--allow-run`, and
     even then executes only an exact named scenario from a strictly validated
     manifest with `argv` redacted (Decision 14).
+23. **On-behalf loopback `sendmsg`/`sendmmsg`, `recvmsg` header zeroing, and
+    multi-arch CI.** Allowed inet loopback `sendmsg`/`sendmmsg` calls without
+    ancillary control data execute on the subject's behalf via `sendto` (chunked
+    for streams, single datagram for UDP) instead of `CONTINUE`, closing the
+    remaining non-ancillary inet TOCTOU window [2] and letting `sendmmsg` write
+    back `msg_len` cleanly. `finish_recvmsg_reply` zeroes `msg_controllen` and
+    `msg_flags` using the target ABI field width so callers never inspect stale
+    stack metadata. CI runs on both self-hosted Linux x86_64 and ARM64 runners
+    using `actions/checkout@v7` (never hosted runners, never
+    `cancel-in-progress: true`).

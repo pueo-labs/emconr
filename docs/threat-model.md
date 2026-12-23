@@ -35,11 +35,13 @@ observation. Use a virtual machine with no network adapter for that.
 
 A multithreaded subject can change a `sockaddr` after emconr reads it and
 before the kernel uses it. The kernel documentation calls `CONTINUE` racy for
-this reason [2]. emconr never lets a non-local destination continue, so a
-swapped address can only turn a refusal into a different refusal. Local
-destinations do continue; a subject could race a loopback connect into a
-non-local one. Mitigation: sink mode, where there is no route out at all, is
-the stronger setting, and `both` combines the two.
+this reason [2]. emconr never lets a non-local destination continue, and
+executes inet loopback `bind`, `listen`, `connect`, `sendto`, and
+non-ancillary `sendmsg`/`sendmmsg` calls on the subject's behalf via
+`pidfd_getfd` [3] so a swapped address can only turn a refusal into a
+different refusal. `CONTINUE` remains only for local Unix sockets and rare
+ancillary-data loopback `sendmsg` calls. Sink mode further ensures no route
+out exists, and `both` combines the two.
 
 ### `no_new_privs` and setuid programs
 
