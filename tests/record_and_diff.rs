@@ -292,3 +292,108 @@ fn diff_handles_unchanged_added_vanished_markdown_json_and_intoto() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn record_sink_mode_captures_host_port_and_outside_loopback_end_to_end() {
+    use std::net::TcpListener;
+
+    let dir = make_temp_dir("sink-e2e");
+    let manifest = dir.join("EGRESS.toml");
+    let outside = TcpListener::bind("127.0.0.1:0").expect("bind outside listener");
+    let port = outside.local_addr().unwrap().port();
+
+    let py = format!(
+        concat!(
+            "import socket\n",
+            "try:\n",
+            "    infos = socket.getaddrinfo('sink-test.example.org.', 80, socket.AF_INET, socket.SOCK_STREAM)\n",
+            "    if infos:\n",
+            "        ip = infos[0][4][0]\n",
+            "        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n",
+            "        s.settimeout(1.0)\n",
+            "        try:\n",
+            "            s.connect((ip, 80))\n",
+            "            s.sendall(b'GET / HTTP/1.1\\r\\nHost: sink-test.example.org\\r\\n\\r\\n')\n",
+            "        except OSError:\n",
+            "            pass\n",
+            "        finally:\n",
+            "            s.close()\n",
+            "except OSError:\n",
+            "    pass\n",
+            "lo = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n",
+            "try: lo.connect(('127.0.0.1', {port}))\n",
+            "except OSError: pass\n",
+            "finally: lo.close()\n"
+        ),
+        port = port
+    );
+
+    let out = Command::new(emconr_bin())
+        .args([
+            "record",
+            "--mode",
+            "sink",
+            "--duration",
+            "10s",
+            "--name",
+            "sink-app",
+            "--output",
+        ])
+        .arg(&manifest)
+        .args(["--", "python3", "-c", &py])
+        .output()
+        .expect("run emconr record --mode sink");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let text = fs::read_to_string(&manifest).expect("read generated manifest");
+    assert!(
+        text.contains("host = \"sink-test.example.org\""),
+        "missing host in manifest:\n{text}"
+    );
+    assert!(
+        text.contains("ports = [80]"),
+        "missing port 80 in manifest:\n{text}"
+    );
+    assert!(
+        text.contains("proto = \"tcp\""),
+        "missing tcp proto in manifest:\n{text}"
+    );
+    assert!(
+        text.contains(&format!("loopback_port = {port}")),
+        "missing loopback_port {port} in manifest:\n{text}"
+    );
+    assert!(text.contains("why = \"TODO\""));
+
+    let blocked = Command::new(emconr_bin())
+        .args(["check"])
+        .arg(&manifest)
+        .output()
+        .expect("check TODO manifest");
+    assert_eq!(blocked.status.code(), Some(3));
+
+    let reviewed = text.replace(
+        "why = \"TODO\"",
+        "why = \"synthetic sink-mode end-to-end record fixture\"",
+    );
+    fs::write(&manifest, reviewed).expect("write reviewed manifest");
+    let passed = Command::new(emconr_bin())
+        .args(["check"])
+        .arg(&manifest)
+        .output()
+        .expect("check reviewed manifest");
+    assert_eq!(
+        passed.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&passed.stdout),
+        String::from_utf8_lossy(&passed.stderr)
+    );
+
+    drop(outside);
+    let _ = fs::remove_dir_all(&dir);
+}
