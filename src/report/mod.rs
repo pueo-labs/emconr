@@ -1,6 +1,16 @@
+pub mod junit;
+pub mod sarif;
+
+pub use junit::format_check_junit;
+pub use sarif::format_check_sarif;
+
+use std::collections::BTreeSet;
 use std::io::IsTerminal;
 
-use crate::model::{EventKind, Receipt, ReceiptDiff, Verdict, WorkflowStatus};
+use crate::model::{
+    EventKind, Receipt, ReceiptDiff, ReceiptVerification, Verdict, WorkflowStatus,
+    format_allow_blocks_from_receipt,
+};
 use crate::supervise::doctor::DoctorReport;
 
 pub fn should_use_color() -> bool {
@@ -138,6 +148,18 @@ pub fn format_doctor_text(report: &DoctorReport) -> String {
         yes_no(report.pidfd_getfd_supported)
     ));
     out.push_str(&format!(
+        "process_vm_writev: {}\n",
+        yes_no(report.process_vm_writev_supported)
+    ));
+    out.push_str(&format!(
+        "ipv6 loopback: {}\n",
+        yes_no(report.ipv6_loopback_available)
+    ));
+    out.push_str(&format!(
+        "close_range: {}\n",
+        yes_no(report.close_range_supported)
+    ));
+    out.push_str(&format!(
         "yama ptrace_scope: {}\n",
         report
             .yama_ptrace_scope
@@ -176,7 +198,7 @@ pub fn format_doctor_text(report: &DoctorReport) -> String {
     ));
     out.push_str(&format!(
         "ready for unprivileged sink mode: {}\n",
-        yes_no(report.ready_for_seccomp)
+        yes_no(report.ready_for_sink)
     ));
     out
 }
@@ -193,6 +215,13 @@ pub fn format_explain_event(receipt: &Receipt, event_seq: Option<u64>) -> Result
             "Event #{seq} at {}ms by {} (pid {})\n",
             ev.t_ms, ev.comm, ev.pid
         ));
+        if ev.ppid.is_some() || ev.caller_module.is_some() {
+            let ppid_s = ev
+                .ppid
+                .map_or_else(|| "unknown".to_string(), |p| p.to_string());
+            let mod_s = ev.caller_module.as_deref().unwrap_or("unknown");
+            out.push_str(&format!("  ppid: {ppid_s}  caller_module: {mod_s}\n"));
+        }
         out.push_str(&format!(
             "  syscall: {}  kind: {:?}  action: {:?}\n",
             ev.syscall, ev.kind, ev.action
@@ -209,11 +238,66 @@ pub fn format_explain_event(receipt: &Receipt, event_seq: Option<u64>) -> Result
     }
 
     let mut out = format_receipt_text(receipt, false);
+    let mut attrs = BTreeSet::new();
+    let mut saw_dbus = false;
+    for ev in &receipt.events {
+        if ev.kind == EventKind::LocalUnix
+            && let Some(path) = &ev.unix_path
+            && (path.contains("system_bus_socket") || path.contains("/dbus/"))
+        {
+            saw_dbus = true;
+        }
+        if ev.kind.is_non_local() && (ev.ppid.is_some() || ev.caller_module.is_some()) {
+            let ppid_s = ev.ppid.map_or_else(|| "?".to_string(), |p| p.to_string());
+            let mod_s = ev.caller_module.as_deref().unwrap_or("unknown");
+            attrs.insert(format!(
+                "{} (pid={}, ppid={}, module={})",
+                ev.comm, ev.pid, ppid_s, mod_s
+            ));
+        }
+    }
+    if !attrs.is_empty() {
+        out.push_str("Process / Module Attribution:\n");
+        for item in &attrs {
+            out.push_str(&format!("  - {item}\n"));
+        }
+    }
+    if saw_dbus {
+        out.push_str(
+            "Warning: subject contacted a D-Bus socket; D-Bus delegation (such as org.freedesktop.resolve1) is a documented limit.\n",
+        );
+    }
+    if !receipt.summary.undeclared.is_empty() {
+        let suggestions = format_allow_blocks_from_receipt(receipt, true);
+        if !suggestions.is_empty() {
+            out.push_str("Suggested [[allow]] entries (review and replace TODO before adding to EGRESS.toml):\n");
+            for block in suggestions {
+                out.push_str(&block);
+                out.push_str("\n\n");
+            }
+        }
+    }
     out.push_str("Limits:\n");
     for lim in &receipt.limits {
         out.push_str(&format!("  - {lim}\n"));
     }
     Ok(out)
+}
+
+pub fn format_verify_text(v: &ReceiptVerification) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "receipt verification: {}\n",
+        if v.valid { "VALID" } else { "INVALID" }
+    ));
+    for check in &v.checks {
+        let status = if check.passed { "PASS" } else { "FAIL" };
+        out.push_str(&format!("  [{status}] {}: {}\n", check.name, check.detail));
+    }
+    for warn in &v.warnings {
+        out.push_str(&format!("  [WARN] {warn}\n"));
+    }
+    out
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -322,4 +406,19 @@ pub fn format_check_markdown(receipts: &[Receipt]) -> String {
         ));
     }
     out
+}
+
+pub fn format_unused_rules_text(unused_rules: &[String]) -> String {
+    if unused_rules.is_empty() {
+        return String::new();
+    }
+    format!("unused [[allow]] rule(s): {}\n", unused_rules.join(", "))
+}
+
+pub fn format_unused_rules_markdown(unused_rules: &[String]) -> String {
+    if unused_rules.is_empty() {
+        return String::new();
+    }
+    let formatted: Vec<String> = unused_rules.iter().map(|id| format!("`{id}`")).collect();
+    format!("\nUnused `[[allow]]` rules: {}\n", formatted.join(", "))
 }

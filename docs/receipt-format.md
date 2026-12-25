@@ -91,7 +91,8 @@ bytes.
 - `events[].action`: `denied`, `faked`, `sunk`, or `allowed_local`.
 - `events[].declared`: the `allow[].id` that matched, or `null`.
 - `events[]` may also carry `qtype`, `sni`, `http_host`, `unix_path`,
-  `bytes`, and `tree_owned`.
+  `bytes`, `tree_owned`, `ppid`, and `caller_module` (basename only from
+  `/proc/<tgid>/maps` [96], never full host paths).
 - `fake_ip_map`: name-to-fake-IPv4 (`198.18.0.0/15`) mappings allocated during
   `sink` and `both` runs (omitted when empty).
 - `verdict`: `silent` (no non-local egress attempts in this run; allowed local
@@ -106,7 +107,12 @@ bytes.
   Workflow failure never alters `verdict`, and `inconclusive` coverage always
   exits 2 even if `workflow.status` is `passed`.
 - `limits`: plain-language statements of what the run did not cover,
-  including the built-in resolver Unix sockets refused by default.
+  including the built-in resolver and container delegation Unix sockets
+  refused by default.
+
+Offline receipt integrity, schema consistency, manifest digest/verdict parity,
+and subject binary SHA-256 can be checked without running a command using
+`emconr verify <receipt>` (or the read-only `verify_receipt` MCP tool).
 
 ## in-toto Statement wrapping
 

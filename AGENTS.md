@@ -8,17 +8,19 @@ receipt. A wrong `silent` verdict is the worst possible bug.
 ## Current stage
 
 Early development (pre-release). `seccomp`, unprivileged in-supervisor `sink`,
-and `both` modes (`doctor`, `run`, `check`, `record`, `diff`, `explain`,
-`demo`, `mcp`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping, in-supervisor
-DNS answering with source-address rewrite, TLS SNI / HTTP `Host` capture,
-default refusal of built-in resolver Unix sockets, `loopback = "tree"`, CI
-marker stripping, the 15-row false-silent corpus, independent workflow
-acceptance with path witnesses and server-coverage guards, soak
-`--summary-interval` summaries, a read-only-by-default stdio MCP server, and
-native Linux x86_64/ARM64 self-hosted CI, reusable check workflow, static musl
-release workflow, and AUR packaging files are implemented. Optional
-namespace+smoltcp sink and first published release remain pending. Do not
-describe unbuilt features as working.
+and `both` modes (`doctor`, `run`, `check`, `record`, `diff`, `verify`,
+`explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping,
+SARIF 2.1.0 / JUnit XML / `--strict-unused` CI outputs, in-supervisor UDP and
+TCP DNS answering with source-address rewrite, TLS SNI / HTTP `Host` capture
+with domain-fronting mismatch checks, default refusal of built-in resolver and
+container delegation Unix sockets, `loopback = "tree"`, CI marker stripping,
+basename-only `caller_module` attribution, the false-silent and hardening
+corpora, independent workflow acceptance with path witnesses and
+server-coverage guards, soak `--summary-interval` summaries, a read-only-by-default
+stdio MCP server, and native Linux x86_64/ARM64 self-hosted CI, reusable check
+workflow, static musl release workflow, and AUR packaging files are implemented.
+Optional namespace+smoltcp sink and first published release remain pending. Do
+not describe unbuilt features as working.
 
 ## Layout and seams (planned)
 

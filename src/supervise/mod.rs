@@ -19,7 +19,7 @@ use libc::{c_int, c_ulong, iovec, msghdr};
 use crate::filter::build_filter;
 use crate::model::{
     Coverage, DstAddr, Event, EventAction, EventKind, FakeIpMapping, LoopbackPolicy, Manifest,
-    RunMode, UnixPolicy, is_builtin_resolver_socket,
+    RunMode, UnixPolicy, is_builtin_delegation_socket, is_builtin_resolver_socket,
     manifest::{is_loopback_ip, normalize_ip},
 };
 use crate::sink::{
@@ -31,7 +31,8 @@ use crate::sink::{
 use self::mem::{read_remote_mem, read_remote_struct, write_remote_mem};
 use self::pidfd::{
     bind_on_behalf, connect_on_behalf, dup_target_fd, encode_sockaddr, encode_sockaddr_for_domain,
-    ensure_bound_loopback, fd_inode, fd_is_nonblock, listen_on_behalf, read_comm, recv_on_behalf,
+    ensure_bound_loopback, fd_inode, fd_is_nonblock, listen_on_behalf, read_comm,
+    read_tgid_and_ppid, recv_on_behalf, resolve_caller_module_for_tgid, resolve_tgid,
     sendto_on_behalf, socket_domain, socket_local_bytes, socket_peer_bytes, socket_type,
 };
 use self::sockaddr::{ParsedSockAddr, parse_sockaddr};
@@ -52,6 +53,10 @@ pub const CI_ENV_MARKERS: &[&str] = &[
     "TF_BUILD",
     "TRAVIS",
     "JENKINS_URL",
+    "TEAMCITY_VERSION",
+    "BITBUCKET_BUILD_NUMBER",
+    "CODEBUILD_BUILD_ID",
+    "DRONE",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -137,11 +142,19 @@ struct DnsRedirectInfo {
     domain: c_int,
 }
 
+struct PendingDnsConnect {
+    pid: u32,
+    ppid: Option<u32>,
+    caller_module: Option<String>,
+    comm: String,
+    dst: DstAddr,
+}
+
 struct LoopState {
     event_log: Arc<Mutex<SharedEventLog>>,
     udp_dns_peers: HashMap<(u64, u64), DstAddr>,
     dns_redirected: HashMap<(u64, u64), DnsRedirectInfo>,
-    pending_dns_connects: Vec<(u32, String, DstAddr)>,
+    pending_dns_connects: Vec<PendingDnsConnect>,
     bound_sockets: HashMap<(u64, u64), (IpAddr, u16)>,
     tree_loopback_tcp_ports: HashSet<(IpAddr, u16)>,
     tree_loopback_udp_ports: HashSet<(IpAddr, u16)>,
@@ -388,6 +401,7 @@ pub(crate) fn run_with_spawned(
         }
 
         let now = Instant::now();
+        state.recv_threads.retain(|h| !h.is_finished());
         if let (Some(interval), Some(next)) = (cfg.summary_interval, next_summary)
             && now >= next
         {
@@ -513,22 +527,22 @@ pub(crate) fn run_with_spawned(
     // False-pass guard: if a subject connected to UDP :53 and never wrote a DNS
     // packet captured by the responder, record the connect as unnamed egress.
     let pending = std::mem::take(&mut state.pending_dns_connects);
-    for (pid, comm, dst) in pending {
-        if !seen_dns_pids.contains(&pid) {
+    for entry in pending {
+        if !seen_dns_pids.contains(&entry.pid) {
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
-                pid,
-                comm,
+                pid: entry.pid,
+                comm: entry.comm,
                 syscall: "connect".to_string(),
                 kind: EventKind::Egress,
-                family: if dst.ip.contains(':') {
+                family: if entry.dst.ip.contains(':') {
                     "inet6".to_string()
                 } else {
                     "inet".to_string()
                 },
                 proto: Some("udp".to_string()),
-                dst: Some(dst),
+                dst: Some(entry.dst),
                 dns_name: None,
                 qtype: None,
                 sni: None,
@@ -536,6 +550,8 @@ pub(crate) fn run_with_spawned(
                 unix_path: None,
                 bytes: None,
                 tree_owned: None,
+                ppid: entry.ppid,
+                caller_module: entry.caller_module,
                 action: EventAction::Faked,
                 declared: None,
             });
@@ -660,7 +676,7 @@ fn handle_notification(
 
     let comm = read_comm(pid);
     Some(match nr {
-        x if x == libc::SYS_bind => handle_bind(listener, notif, state),
+        x if x == libc::SYS_bind => handle_bind(listener, notif, &comm, state),
         x if x == libc::SYS_listen => handle_listen(listener, notif, &comm, state),
         x if x == libc::SYS_connect => handle_connect(listener, notif, &comm, cfg, state),
         x if x == libc::SYS_sendto => handle_sendto(listener, notif, &comm, cfg, state),
@@ -708,13 +724,21 @@ fn fail_closed_fd(listener: &OwnedFd, id: u64, state: &mut LoopState) -> Seccomp
     resp_errno(id, libc::EIO)
 }
 
+fn non_local_attr(tid: u32, rip: u64) -> (u32, Option<u32>, Option<String>) {
+    let (tgid, ppid) = read_tgid_and_ppid(tid);
+    let caller_module = resolve_caller_module_for_tgid(tgid, rip);
+    (tgid, ppid, caller_module)
+}
+
 fn handle_bind(
     listener: &OwnedFd,
     notif: &SeccompNotif,
+    comm: &str,
     state: &mut LoopState,
 ) -> SeccompNotifResp {
     let id = notif.id;
     let pid = notif.pid;
+    let rip = notif.data.instruction_pointer;
     let fd = notif.data.args[0] as c_int;
     let addr_ptr = notif.data.args[1];
     let addr_len = notif.data.args[2];
@@ -722,9 +746,9 @@ fn handle_bind(
     let Some((raw, parsed)) = read_sockaddr_raw(listener, pid, id, addr_ptr, addr_len) else {
         return resp_errno(id, libc::EINVAL);
     };
-    if !matches!(parsed, ParsedSockAddr::Inet { .. }) {
+    let ParsedSockAddr::Inet { ip, port } = parsed else {
         return resp_continue(id);
-    }
+    };
 
     let dup = match dup_target_fd(pid, fd) {
         Ok(d) => d,
@@ -733,6 +757,39 @@ fn handle_bind(
     let (Ok(stype), Ok(inode)) = (socket_type(&dup), fd_inode(&dup)) else {
         return fail_closed_fd(listener, id, state);
     };
+    let norm_ip = normalize_ip(ip);
+    if (stype == libc::SOCK_DGRAM || stype == libc::SOCK_RAW)
+        && !is_loopback_ip(norm_ip)
+        && port != 0
+    {
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
+        state.push_event(Event {
+            seq: 0,
+            t_ms: 0,
+            pid: event_pid,
+            comm: comm.to_string(),
+            syscall: "bind".to_string(),
+            kind: EventKind::NonLoopbackListen,
+            family: family_name(norm_ip),
+            proto: Some(proto_name(stype).to_string()),
+            dst: Some(DstAddr {
+                ip: norm_ip.to_string(),
+                port,
+            }),
+            dns_name: None,
+            qtype: None,
+            sni: None,
+            http_host: None,
+            unix_path: None,
+            bytes: None,
+            tree_owned: Some(true),
+            ppid,
+            caller_module,
+            action: EventAction::Denied,
+            declared: None,
+        });
+        return resp_errno(id, libc::EACCES);
+    }
     if let Err(e) = bind_on_behalf(&dup, &raw) {
         return resp_errno(id, e.raw_os_error().unwrap_or(libc::EINVAL));
     }
@@ -796,10 +853,12 @@ fn handle_listen(
                 state.tree_loopback_tcp_ports.insert((norm_ip, final_port));
                 resp_ok(id, 0)
             } else {
+                let (event_pid, ppid, caller_module) =
+                    non_local_attr(pid, notif.data.instruction_pointer);
                 state.push_event(Event {
                     seq: 0,
                     t_ms: 0,
-                    pid,
+                    pid: event_pid,
                     comm: comm.to_string(),
                     syscall: "listen".to_string(),
                     kind: EventKind::NonLoopbackListen,
@@ -816,6 +875,8 @@ fn handle_listen(
                     unix_path: None,
                     bytes: None,
                     tree_owned: Some(true),
+                    ppid,
+                    caller_module,
                     action: EventAction::Denied,
                     declared: None,
                 });
@@ -826,9 +887,11 @@ fn handle_listen(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_unix_dest(
     id: u64,
     pid: u32,
+    rip: u64,
     comm: &str,
     syscall: &str,
     path: &str,
@@ -837,10 +900,11 @@ fn handle_unix_dest(
 ) -> SeccompNotifResp {
     if is_builtin_resolver_socket(path) {
         let allowed = unix_socket_explicitly_allowed(path, &cfg.manifest);
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
-            pid,
+            pid: event_pid,
             comm: comm.to_string(),
             syscall: syscall.to_string(),
             kind: EventKind::DelegatedResolver,
@@ -854,6 +918,44 @@ fn handle_unix_dest(
             unix_path: Some(path.to_string()),
             bytes: None,
             tree_owned: None,
+            ppid,
+            caller_module,
+            action: if allowed {
+                EventAction::AllowedLocal
+            } else {
+                EventAction::Denied
+            },
+            declared: None,
+        });
+        return if allowed {
+            resp_continue(id)
+        } else {
+            resp_errno(id, libc::ECONNREFUSED)
+        };
+    }
+
+    if is_builtin_delegation_socket(path) {
+        let allowed = unix_socket_explicitly_allowed(path, &cfg.manifest);
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
+        state.push_event(Event {
+            seq: 0,
+            t_ms: 0,
+            pid: event_pid,
+            comm: comm.to_string(),
+            syscall: syscall.to_string(),
+            kind: EventKind::Egress,
+            family: "unix".to_string(),
+            proto: None,
+            dst: None,
+            dns_name: None,
+            qtype: None,
+            sni: None,
+            http_host: None,
+            unix_path: Some(path.to_string()),
+            bytes: None,
+            tree_owned: None,
+            ppid,
+            caller_module,
             action: if allowed {
                 EventAction::AllowedLocal
             } else {
@@ -871,10 +973,11 @@ fn handle_unix_dest(
     if cfg.manifest.defaults.unix == UnixPolicy::Deny
         && !unix_socket_explicitly_allowed(path, &cfg.manifest)
     {
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
-            pid,
+            pid: event_pid,
             comm: comm.to_string(),
             syscall: syscall.to_string(),
             kind: EventKind::Egress,
@@ -888,6 +991,8 @@ fn handle_unix_dest(
             unix_path: Some(path.to_string()),
             bytes: None,
             tree_owned: None,
+            ppid,
+            caller_module,
             action: EventAction::Denied,
             declared: None,
         });
@@ -897,7 +1002,7 @@ fn handle_unix_dest(
     state.push_event(Event {
         seq: 0,
         t_ms: 0,
-        pid,
+        pid: resolve_tgid(pid).unwrap_or(pid),
         comm: comm.to_string(),
         syscall: syscall.to_string(),
         kind: EventKind::LocalUnix,
@@ -911,6 +1016,8 @@ fn handle_unix_dest(
         unix_path: Some(path.to_string()),
         bytes: None,
         tree_owned: None,
+        ppid: None,
+        caller_module: None,
         action: EventAction::AllowedLocal,
         declared: None,
     });
@@ -926,6 +1033,7 @@ fn handle_connect(
 ) -> SeccompNotifResp {
     let id = notif.id;
     let pid = notif.pid;
+    let rip = notif.data.instruction_pointer;
     let fd = notif.data.args[0] as c_int;
     let addr_ptr = notif.data.args[1];
     let addr_len = notif.data.args[2];
@@ -940,10 +1048,35 @@ fn handle_connect(
 
     match parsed {
         ParsedSockAddr::Unix { path, .. } => {
-            handle_unix_dest(id, pid, comm, "connect", &path, cfg, state)
+            handle_unix_dest(id, pid, rip, comm, "connect", &path, cfg, state)
         }
-        ParsedSockAddr::Unspec => resp_continue(id),
-        ParsedSockAddr::Other { .. } => resp_errno(id, libc::ECONNREFUSED),
+        ParsedSockAddr::Netlink | ParsedSockAddr::Unspec => resp_continue(id),
+        ParsedSockAddr::Other { family } => {
+            let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
+            state.push_event(Event {
+                seq: 0,
+                t_ms: 0,
+                pid: event_pid,
+                comm: comm.to_string(),
+                syscall: "connect".to_string(),
+                kind: EventKind::Egress,
+                family: other_family_name(family),
+                proto: None,
+                dst: None,
+                dns_name: None,
+                qtype: None,
+                sni: None,
+                http_host: None,
+                unix_path: None,
+                bytes: None,
+                tree_owned: None,
+                ppid,
+                caller_module,
+                action: EventAction::Denied,
+                declared: None,
+            });
+            resp_errno(id, libc::ECONNREFUSED)
+        }
         ParsedSockAddr::Inet { ip, port } => {
             let norm_ip = normalize_ip(ip);
             let dup = match dup_target_fd(pid, fd) {
@@ -969,17 +1102,24 @@ fn handle_connect(
                         Ok(a) => a,
                         Err(_) => return fail_closed_fd(listener, id, state),
                     };
+                    let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                     responder.register_client(
                         local_addr,
                         DnsClientMeta {
-                            pid,
+                            pid: event_pid,
+                            ppid,
+                            caller_module: caller_module.clone(),
                             comm: comm.to_string(),
                             orig_peer: dst.clone(),
                             syscall: "connect".to_string(),
                         },
                     );
-                    let resp_sock = responder.addr_for_domain(domain);
-                    let resp_raw = encode_sockaddr(resp_sock);
+                    let target_sock = responder.addr_for_domain(domain);
+                    let resp_raw = encode_sockaddr(encode_sockaddr_for_domain(
+                        target_sock.ip(),
+                        target_sock.port(),
+                        domain,
+                    ));
                     let orig_peer_raw =
                         encode_sockaddr(encode_sockaddr_for_domain(norm_ip, port, domain));
                     if let Err(e) = connect_on_behalf(&dup, &resp_raw) {
@@ -995,18 +1135,23 @@ fn handle_connect(
                         },
                     );
                     state.udp_dns_peers.insert(inode, dst.clone());
-                    state
-                        .pending_dns_connects
-                        .push((pid, comm.to_string(), dst));
+                    state.pending_dns_connects.push(PendingDnsConnect {
+                        pid: event_pid,
+                        ppid,
+                        caller_module,
+                        comm: comm.to_string(),
+                        dst,
+                    });
                     return resp_ok(id, 0);
                 }
 
                 // Legacy FakeNoReply baseline mode.
+                let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                 state.udp_dns_peers.insert(inode, dst.clone());
                 state.push_event(Event {
                     seq: 0,
                     t_ms: 0,
-                    pid,
+                    pid: event_pid,
                     comm: comm.to_string(),
                     syscall: "connect".to_string(),
                     kind: EventKind::Egress,
@@ -1020,16 +1165,51 @@ fn handle_connect(
                     unix_path: None,
                     bytes: None,
                     tree_owned: None,
+                    ppid,
+                    caller_module,
                     action: EventAction::Faked,
                     declared: None,
                 });
                 return resp_ok(id, 0);
             }
 
+            // TCP port 53 (DNS over TCP) -> redirect into in-supervisor TCP DNS responder.
+            if port == 53
+                && stype == libc::SOCK_STREAM
+                && let Some(ref responder) = state.dns_responder
+            {
+                let local_addr = match ensure_bound_loopback(&dup, domain) {
+                    Ok(a) => a,
+                    Err(_) => return fail_closed_fd(listener, id, state),
+                };
+                let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
+                responder.register_tcp_client(
+                    local_addr,
+                    DnsClientMeta {
+                        pid: event_pid,
+                        ppid,
+                        caller_module,
+                        comm: comm.to_string(),
+                        orig_peer: DstAddr {
+                            ip: norm_ip.to_string(),
+                            port,
+                        },
+                        syscall: "connect".to_string(),
+                    },
+                );
+                let tcp_target = responder.tcp_addr_for_domain(domain);
+                let resp_raw = encode_sockaddr(encode_sockaddr_for_domain(
+                    tcp_target.ip(),
+                    tcp_target.port(),
+                    domain,
+                ));
+                return connect_loopback_tracked(id, &dup, inode, &resp_raw, stype, state);
+            }
+
             if is_loopback_ip(norm_ip) && port != 53 {
                 return handle_loopback_connect(
-                    id, pid, comm, &dup, inode, &raw_addr, norm_ip, port, stype, proto, family,
-                    cfg, state,
+                    id, pid, rip, comm, &dup, inode, &raw_addr, norm_ip, port, stype, proto,
+                    family, cfg, state,
                 );
             }
 
@@ -1045,17 +1225,25 @@ fn handle_connect(
                     .dns_responder
                     .as_ref()
                     .and_then(|r| r.lookup_fake_ip(norm_ip));
+                let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                 sink.register_conn(
                     local_addr,
                     SinkConnMeta {
-                        pid,
+                        pid: event_pid,
+                        ppid,
+                        caller_module,
                         comm: comm.to_string(),
                         orig_ip: norm_ip,
                         orig_port: port,
                         dns_name,
                     },
                 );
-                let sink_raw = encode_sockaddr(sink.addr_for_domain(domain));
+                let sink_sock = sink.addr_for_domain(domain);
+                let sink_raw = encode_sockaddr(encode_sockaddr_for_domain(
+                    sink_sock.ip(),
+                    sink_sock.port(),
+                    domain,
+                ));
                 return connect_loopback_tracked(id, &dup, inode, &sink_raw, stype, state);
             }
 
@@ -1064,10 +1252,11 @@ fn handle_connect(
                 .dns_responder
                 .as_ref()
                 .and_then(|r| r.lookup_fake_ip(norm_ip));
+            let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
-                pid,
+                pid: event_pid,
                 comm: comm.to_string(),
                 syscall: "connect".to_string(),
                 kind: EventKind::Egress,
@@ -1084,6 +1273,8 @@ fn handle_connect(
                 unix_path: None,
                 bytes: None,
                 tree_owned: None,
+                ppid,
+                caller_module,
                 action: EventAction::Denied,
                 declared: None,
             });
@@ -1123,6 +1314,7 @@ fn connect_loopback_tracked(
 fn handle_loopback_connect(
     id: u64,
     pid: u32,
+    rip: u64,
     comm: &str,
     dup: &OwnedFd,
     inode: (u64, u64),
@@ -1141,10 +1333,11 @@ fn handle_loopback_connect(
     });
     match cfg.manifest.defaults.loopback {
         LoopbackPolicy::Deny => {
+            let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
-                pid,
+                pid: event_pid,
                 comm: comm.to_string(),
                 syscall: "connect".to_string(),
                 kind: EventKind::DelegatedLoopback,
@@ -1158,6 +1351,8 @@ fn handle_loopback_connect(
                 unix_path: None,
                 bytes: None,
                 tree_owned: Some(false),
+                ppid,
+                caller_module,
                 action: EventAction::Denied,
                 declared: None,
             });
@@ -1167,7 +1362,7 @@ fn handle_loopback_connect(
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
-                pid,
+                pid: resolve_tgid(pid).unwrap_or(pid),
                 comm: comm.to_string(),
                 syscall: "connect".to_string(),
                 kind: EventKind::LocalLoopback,
@@ -1181,6 +1376,8 @@ fn handle_loopback_connect(
                 unix_path: None,
                 bytes: None,
                 tree_owned: None,
+                ppid: None,
+                caller_module: None,
                 action: EventAction::AllowedLocal,
                 declared: None,
             });
@@ -1191,7 +1388,7 @@ fn handle_loopback_connect(
                 state.push_event(Event {
                     seq: 0,
                     t_ms: 0,
-                    pid,
+                    pid: resolve_tgid(pid).unwrap_or(pid),
                     comm: comm.to_string(),
                     syscall: "connect".to_string(),
                     kind: EventKind::LocalLoopback,
@@ -1205,15 +1402,18 @@ fn handle_loopback_connect(
                     unix_path: None,
                     bytes: None,
                     tree_owned: Some(true),
+                    ppid: None,
+                    caller_module: None,
                     action: EventAction::AllowedLocal,
                     declared: None,
                 });
                 connect_loopback_tracked(id, dup, inode, raw_addr, stype, state)
             } else if loopback_explicitly_allowed(norm_ip, port, proto, &cfg.manifest) {
+                let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                 state.push_event(Event {
                     seq: 0,
                     t_ms: 0,
-                    pid,
+                    pid: event_pid,
                     comm: comm.to_string(),
                     syscall: "connect".to_string(),
                     kind: EventKind::DelegatedLoopback,
@@ -1227,15 +1427,18 @@ fn handle_loopback_connect(
                     unix_path: None,
                     bytes: None,
                     tree_owned: Some(false),
+                    ppid,
+                    caller_module,
                     action: EventAction::AllowedLocal,
                     declared: None,
                 });
                 connect_loopback_tracked(id, dup, inode, raw_addr, stype, state)
             } else {
+                let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                 state.push_event(Event {
                     seq: 0,
                     t_ms: 0,
-                    pid,
+                    pid: event_pid,
                     comm: comm.to_string(),
                     syscall: "connect".to_string(),
                     kind: EventKind::DelegatedLoopback,
@@ -1249,6 +1452,8 @@ fn handle_loopback_connect(
                     unix_path: None,
                     bytes: None,
                     tree_owned: Some(false),
+                    ppid,
+                    caller_module,
                     action: EventAction::Denied,
                     declared: None,
                 });
@@ -1262,6 +1467,7 @@ fn handle_loopback_connect(
 fn redirect_and_send_dns(
     id: u64,
     pid: u32,
+    rip: u64,
     comm: &str,
     syscall: &str,
     dup: &OwnedFd,
@@ -1281,10 +1487,13 @@ fn redirect_and_send_dns(
             let Ok(local_addr) = ensure_bound_loopback(dup, domain) else {
                 return Some(resp_errno(id, libc::EIO));
             };
+            let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
             responder.register_client(
                 local_addr,
                 DnsClientMeta {
-                    pid,
+                    pid: event_pid,
+                    ppid,
+                    caller_module,
                     comm: comm.to_string(),
                     orig_peer: orig_peer.clone(),
                     syscall: syscall.to_string(),
@@ -1311,7 +1520,12 @@ fn redirect_and_send_dns(
     let res = if connected {
         sendto_on_behalf(dup, payload, flags, None)
     } else {
-        let resp_raw = encode_sockaddr(responder.addr_for_domain(target_domain));
+        let target_sock = responder.addr_for_domain(target_domain);
+        let resp_raw = encode_sockaddr(encode_sockaddr_for_domain(
+            target_sock.ip(),
+            target_sock.port(),
+            target_domain,
+        ));
         sendto_on_behalf(dup, payload, flags, Some(&resp_raw))
     };
 
@@ -1330,6 +1544,7 @@ fn handle_sendto(
 ) -> SeccompNotifResp {
     let id = notif.id;
     let pid = notif.pid;
+    let rip = notif.data.instruction_pointer;
     let fd = notif.data.args[0] as c_int;
     let buf_ptr = notif.data.args[1];
     let len = notif.data.args[2];
@@ -1365,7 +1580,27 @@ fn handle_sendto(
     };
 
     if let Some((_, ParsedSockAddr::Unix { path, .. })) = dest_pair.as_ref() {
-        return handle_unix_dest(id, pid, comm, "sendto", path, cfg, state);
+        return handle_unix_dest(id, pid, rip, comm, "sendto", path, cfg, state);
+    }
+
+    match dest_pair.as_ref().map(|p| &p.1).or(peer_opt.as_ref()) {
+        Some(ParsedSockAddr::Netlink) => return resp_continue(id),
+        Some(ParsedSockAddr::Other { family }) => {
+            return deny_exotic_family(id, pid, rip, comm, "sendto", *family, Some(len), state);
+        }
+        None if is_exotic_domain(domain) => {
+            return deny_exotic_family(
+                id,
+                pid,
+                rip,
+                comm,
+                "sendto",
+                domain as u16,
+                Some(len),
+                state,
+            );
+        }
+        _ => {}
     }
 
     let dns_target = match dest_pair.as_ref().map(|p| &p.1) {
@@ -1387,17 +1622,18 @@ fn handle_sendto(
         let payload = read_remote_mem(pid, buf_ptr, (len as usize).min(4096)).unwrap_or_default();
         if state.dns_responder.is_some()
             && let Some(r) = redirect_and_send_dns(
-                id, pid, comm, "sendto", &dup, inode, domain, &dst, &payload, flags, state,
+                id, pid, rip, comm, "sendto", &dup, inode, domain, &dst, &payload, flags, state,
             )
         {
             return r;
         }
         // Legacy FakeNoReply baseline: record name, pretend sent, send no reply.
         let parsed_dns = dns::parse_query(&payload);
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
-            pid,
+            pid: event_pid,
             comm: comm.to_string(),
             syscall: "sendto".to_string(),
             kind: EventKind::DnsQuery,
@@ -1411,6 +1647,8 @@ fn handle_sendto(
             unix_path: None,
             bytes: Some(len),
             tree_owned: None,
+            ppid,
+            caller_module,
             action: EventAction::Faked,
             declared: None,
         });
@@ -1428,10 +1666,10 @@ fn handle_sendto(
             let connected_ok = dest_pair.is_none()
                 && stype == libc::SOCK_STREAM
                 && state.is_approved_connected_tcp(&dup, inode);
-            let allowed = cfg.manifest.defaults.loopback == LoopbackPolicy::Allow
+            let allowed = connected_ok
+                || cfg.manifest.defaults.loopback == LoopbackPolicy::Allow
                 || (cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
-                    && (connected_ok
-                        || state.is_tree_loopback(ip, port, stype)
+                    && (state.is_tree_loopback(ip, port, stype)
                         || loopback_explicitly_allowed(ip, port, proto, &cfg.manifest)));
             if allowed {
                 let raw_dest = dest_pair.as_ref().map(|p| p.0.as_slice());
@@ -1439,10 +1677,11 @@ fn handle_sendto(
                     && !connected_ok
                     && !state.is_tree_loopback(ip, port, stype)
                 {
+                    let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                     state.push_event(Event {
                         seq: 0,
                         t_ms: 0,
-                        pid,
+                        pid: event_pid,
                         comm: comm.to_string(),
                         syscall: "sendto".to_string(),
                         kind: EventKind::DelegatedLoopback,
@@ -1459,6 +1698,8 @@ fn handle_sendto(
                         unix_path: None,
                         bytes: Some(len),
                         tree_owned: Some(false),
+                        ppid,
+                        caller_module,
                         action: EventAction::AllowedLocal,
                         declared: None,
                     });
@@ -1499,10 +1740,11 @@ fn handle_sendto(
                 }
                 return resp_ok(id, sent_total as i64);
             }
+            let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
-                pid,
+                pid: event_pid,
                 comm: comm.to_string(),
                 syscall: "sendto".to_string(),
                 kind: EventKind::DelegatedLoopback,
@@ -1519,6 +1761,8 @@ fn handle_sendto(
                 unix_path: None,
                 bytes: Some(len),
                 tree_owned: Some(false),
+                ppid,
+                caller_module,
                 action: EventAction::Denied,
                 declared: None,
             });
@@ -1530,10 +1774,11 @@ fn handle_sendto(
             .as_ref()
             .and_then(|r| r.lookup_fake_ip(ip));
         let is_quic = stype == libc::SOCK_DGRAM && port == 443;
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
-            pid,
+            pid: event_pid,
             comm: comm.to_string(),
             syscall: "sendto".to_string(),
             kind: EventKind::Egress,
@@ -1550,6 +1795,8 @@ fn handle_sendto(
             unix_path: None,
             bytes: Some(len),
             tree_owned: None,
+            ppid,
+            caller_module,
             action: if stype == libc::SOCK_DGRAM && !is_quic {
                 EventAction::Faked
             } else {
@@ -1576,6 +1823,7 @@ fn handle_sendmsg(
 ) -> SeccompNotifResp {
     let id = notif.id;
     let pid = notif.pid;
+    let rip = notif.data.instruction_pointer;
     let fd = notif.data.args[0] as c_int;
     let msg_ptr = notif.data.args[1];
     let flags = notif.data.args[2] as c_int;
@@ -1583,7 +1831,7 @@ fn handle_sendmsg(
         return fail_closed_fd(listener, id, state);
     };
     process_one_msghdr(
-        listener, id, pid, fd, &hdr, flags, comm, "sendmsg", cfg, state,
+        listener, id, pid, rip, fd, &hdr, flags, comm, "sendmsg", cfg, state,
     )
 }
 
@@ -1596,6 +1844,7 @@ fn handle_sendmmsg(
 ) -> SeccompNotifResp {
     let id = notif.id;
     let pid = notif.pid;
+    let rip = notif.data.instruction_pointer;
     let fd = notif.data.args[0] as c_int;
     let vec_ptr = notif.data.args[1];
     let vlen = (notif.data.args[2] as usize).min(64);
@@ -1617,6 +1866,7 @@ fn handle_sendmmsg(
             listener,
             id,
             pid,
+            rip,
             fd,
             &entry.msg_hdr,
             flags,
@@ -1648,6 +1898,7 @@ fn process_one_msghdr(
     listener: &OwnedFd,
     id: u64,
     pid: u32,
+    rip: u64,
     fd: c_int,
     hdr: &msghdr,
     flags: c_int,
@@ -1669,7 +1920,7 @@ fn process_one_msghdr(
     };
 
     if let Some((_, ParsedSockAddr::Unix { path, .. })) = dest_pair.as_ref() {
-        return handle_unix_dest(id, pid, comm, syscall, path, cfg, state);
+        return handle_unix_dest(id, pid, rip, comm, syscall, path, cfg, state);
     }
 
     let dup = match dup_target_fd(pid, fd) {
@@ -1691,6 +1942,35 @@ fn process_one_msghdr(
 
     let (payload, total_len) = read_iovec_bytes(pid, hdr);
 
+    match dest_pair.as_ref().map(|p| &p.1).or(peer_opt.as_ref()) {
+        Some(ParsedSockAddr::Netlink) => return resp_continue(id),
+        Some(ParsedSockAddr::Other { family }) => {
+            return deny_exotic_family(
+                id,
+                pid,
+                rip,
+                comm,
+                syscall,
+                *family,
+                Some(total_len as u64),
+                state,
+            );
+        }
+        None if is_exotic_domain(domain) => {
+            return deny_exotic_family(
+                id,
+                pid,
+                rip,
+                comm,
+                syscall,
+                domain as u16,
+                Some(total_len as u64),
+                state,
+            );
+        }
+        _ => {}
+    }
+
     let dns_target = match dest_pair.as_ref().map(|p| &p.1) {
         Some(ParsedSockAddr::Inet { ip, port }) if *port == 53 && stype == libc::SOCK_DGRAM => {
             Some(DstAddr {
@@ -1709,16 +1989,17 @@ fn process_one_msghdr(
     if let Some(dst) = dns_target {
         if state.dns_responder.is_some()
             && let Some(r) = redirect_and_send_dns(
-                id, pid, comm, syscall, &dup, inode, domain, &dst, &payload, flags, state,
+                id, pid, rip, comm, syscall, &dup, inode, domain, &dst, &payload, flags, state,
             )
         {
             return r;
         }
         let parsed_dns = dns::parse_query(&payload);
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
-            pid,
+            pid: event_pid,
             comm: comm.to_string(),
             syscall: syscall.to_string(),
             kind: EventKind::DnsQuery,
@@ -1732,6 +2013,8 @@ fn process_one_msghdr(
             unix_path: None,
             bytes: Some(total_len as u64),
             tree_owned: None,
+            ppid,
+            caller_module,
             action: EventAction::Faked,
             declared: None,
         });
@@ -1749,20 +2032,21 @@ fn process_one_msghdr(
             let connected_ok = dest_pair.is_none()
                 && stype == libc::SOCK_STREAM
                 && state.is_approved_connected_tcp(&dup, inode);
-            let allowed = cfg.manifest.defaults.loopback == LoopbackPolicy::Allow
+            let allowed = connected_ok
+                || cfg.manifest.defaults.loopback == LoopbackPolicy::Allow
                 || (cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
-                    && (connected_ok
-                        || state.is_tree_loopback(ip, port, stype)
+                    && (state.is_tree_loopback(ip, port, stype)
                         || loopback_explicitly_allowed(ip, port, proto, &cfg.manifest)));
             if allowed {
                 if cfg.manifest.defaults.loopback == LoopbackPolicy::Tree
                     && !connected_ok
                     && !state.is_tree_loopback(ip, port, stype)
                 {
+                    let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
                     state.push_event(Event {
                         seq: 0,
                         t_ms: 0,
-                        pid,
+                        pid: event_pid,
                         comm: comm.to_string(),
                         syscall: syscall.to_string(),
                         kind: EventKind::DelegatedLoopback,
@@ -1779,6 +2063,8 @@ fn process_one_msghdr(
                         unix_path: None,
                         bytes: Some(total_len as u64),
                         tree_owned: Some(false),
+                        ppid,
+                        caller_module,
                         action: EventAction::AllowedLocal,
                         declared: None,
                     });
@@ -1793,10 +2079,11 @@ fn process_one_msghdr(
                     listener, id, pid, &dup, hdr, flags, stype, raw_dest, state,
                 );
             }
+            let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
             state.push_event(Event {
                 seq: 0,
                 t_ms: 0,
-                pid,
+                pid: event_pid,
                 comm: comm.to_string(),
                 syscall: syscall.to_string(),
                 kind: EventKind::DelegatedLoopback,
@@ -1813,6 +2100,8 @@ fn process_one_msghdr(
                 unix_path: None,
                 bytes: Some(total_len as u64),
                 tree_owned: Some(false),
+                ppid,
+                caller_module,
                 action: EventAction::Denied,
                 declared: None,
             });
@@ -1824,10 +2113,11 @@ fn process_one_msghdr(
             .as_ref()
             .and_then(|r| r.lookup_fake_ip(ip));
         let is_quic = stype == libc::SOCK_DGRAM && port == 443;
+        let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
             t_ms: 0,
-            pid,
+            pid: event_pid,
             comm: comm.to_string(),
             syscall: syscall.to_string(),
             kind: EventKind::Egress,
@@ -1844,6 +2134,8 @@ fn process_one_msghdr(
             unix_path: None,
             bytes: Some(total_len as u64),
             tree_owned: None,
+            ppid,
+            caller_module,
             action: if stype == libc::SOCK_DGRAM && !is_quic {
                 EventAction::Faked
             } else {
@@ -1958,6 +2250,7 @@ fn handle_recvfrom(
                     }
                 }
             });
+            state.recv_threads.retain(|h| !h.is_finished());
             state.recv_threads.push(handle);
             None
         }
@@ -2106,6 +2399,7 @@ fn handle_recvmsg(
                     }
                 }
             });
+            state.recv_threads.retain(|h| !h.is_finished());
             state.recv_threads.push(handle);
             None
         }
@@ -2246,42 +2540,55 @@ fn send_loopback_msghdr_on_behalf(
     resp_ok(id, sent_total as i64)
 }
 
-fn read_iovec_descriptors(pid: u32, hdr: &msghdr) -> Vec<(u64, usize)> {
-    let mut out = Vec::new();
+fn read_iovec_array(pid: u32, hdr: &msghdr) -> Vec<iovec> {
+    const MAX_IOV: usize = 1024;
     // On glibc msg_iovlen is usize; on musl it is c_int (signed).
     #[allow(clippy::useless_conversion)]
-    let count = usize::try_from(hdr.msg_iovlen).unwrap_or(0).min(16);
+    let count = usize::try_from(hdr.msg_iovlen).unwrap_or(0).min(MAX_IOV);
     if hdr.msg_iov.is_null() || count == 0 {
-        return out;
+        return Vec::new();
     }
-    let iov_size = std::mem::size_of::<iovec>() as u64;
+    let iov_size = std::mem::size_of::<iovec>();
     let base = hdr.msg_iov as usize as u64;
+    if let Some(total_bytes) = count.checked_mul(iov_size)
+        && total_bytes <= self::mem::MAX_REMOTE_READ
+        && let Ok(bytes) = read_remote_mem(pid, base, total_bytes)
+    {
+        return bytes
+            .chunks_exact(iov_size)
+            .map(|ch| {
+                // SAFETY: `ch` has exact `size_of::<iovec>()` initialized bytes read from remote memory.
+                unsafe { ch.as_ptr().cast::<iovec>().read_unaligned() }
+            })
+            .collect();
+    }
+    let mut out = Vec::with_capacity(count.min(16));
     for i in 0..count {
-        let Ok(iov) = read_remote_struct::<iovec>(pid, base + (i as u64) * iov_size) else {
+        let Ok(iov) = read_remote_struct::<iovec>(pid, base + (i as u64) * (iov_size as u64))
+        else {
             break;
         };
-        if !iov.iov_base.is_null() && iov.iov_len > 0 {
-            out.push((iov.iov_base as usize as u64, iov.iov_len));
-        }
+        out.push(iov);
     }
     out
 }
 
+fn read_iovec_descriptors(pid: u32, hdr: &msghdr) -> Vec<(u64, usize)> {
+    read_iovec_array(pid, hdr)
+        .into_iter()
+        .filter(|iov| !iov.iov_base.is_null() && iov.iov_len > 0)
+        .map(|iov| (iov.iov_base as usize as u64, iov.iov_len))
+        .collect()
+}
+
 fn read_iovec_bytes(pid: u32, hdr: &msghdr) -> (Vec<u8>, usize) {
+    let iovs = read_iovec_array(pid, hdr);
+    if iovs.is_empty() {
+        return (Vec::new(), 0);
+    }
     let mut out = Vec::new();
     let mut total = 0usize;
-    // On glibc msg_iovlen is usize; on musl it is c_int (signed).
-    #[allow(clippy::useless_conversion)]
-    let count = usize::try_from(hdr.msg_iovlen).unwrap_or(0).min(16);
-    if hdr.msg_iov.is_null() || count == 0 {
-        return (out, 0);
-    }
-    let iov_size = std::mem::size_of::<iovec>() as u64;
-    let base = hdr.msg_iov as usize as u64;
-    for i in 0..count {
-        let Ok(iov) = read_remote_struct::<iovec>(pid, base + (i as u64) * iov_size) else {
-            break;
-        };
+    for iov in iovs {
         total = total.saturating_add(iov.iov_len);
         if out.len() < 4096 && iov.iov_len > 0 && !iov.iov_base.is_null() {
             let take = (4096 - out.len()).min(iov.iov_len);
@@ -2306,4 +2613,59 @@ fn family_name(ip: IpAddr) -> String {
         IpAddr::V4(_) => "inet".to_string(),
         IpAddr::V6(_) => "inet6".to_string(),
     }
+}
+
+fn is_exotic_domain(domain: c_int) -> bool {
+    !matches!(
+        domain,
+        libc::AF_INET | libc::AF_INET6 | libc::AF_UNIX | libc::AF_NETLINK | libc::AF_UNSPEC
+    )
+}
+
+fn other_family_name(family: u16) -> String {
+    match family as i32 {
+        libc::AF_VSOCK => "vsock".to_string(),
+        libc::AF_PACKET => "packet".to_string(),
+        libc::AF_BLUETOOTH => "bluetooth".to_string(),
+        libc::AF_TIPC => "tipc".to_string(),
+        44 => "xdp".to_string(),
+        _ => format!("af({family})"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deny_exotic_family(
+    id: u64,
+    pid: u32,
+    rip: u64,
+    comm: &str,
+    syscall: &str,
+    family: u16,
+    bytes: Option<u64>,
+    state: &LoopState,
+) -> SeccompNotifResp {
+    let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
+    state.push_event(Event {
+        seq: 0,
+        t_ms: 0,
+        pid: event_pid,
+        comm: comm.to_string(),
+        syscall: syscall.to_string(),
+        kind: EventKind::Egress,
+        family: other_family_name(family),
+        proto: None,
+        dst: None,
+        dns_name: None,
+        qtype: None,
+        sni: None,
+        http_host: None,
+        unix_path: None,
+        bytes,
+        tree_owned: None,
+        ppid,
+        caller_module,
+        action: EventAction::Denied,
+        declared: None,
+    });
+    resp_errno(id, libc::ECONNREFUSED)
 }

@@ -25,11 +25,13 @@ Statements [62] [64].
 3. Review every `[[allow]]` line, replace `why = "TODO"`, and commit
    `EGRESS.toml`.
 4. Run `emconr check --receipt-dir receipts EGRESS.toml` on every pull request
-   and push.
-5. Optionally compare against the previous baseline receipt and post a step
-   summary table [91]:
+   and push (optionally add `--sarif results.sarif`, `--junit junit.xml`, or
+   `--strict-unused` to catch stale allow rules).
+5. Optionally compare against the previous baseline receipt and verify offline
+   receipts before signing:
 
    ```bash
+   emconr verify receipts/recorded.json --manifest EGRESS.toml
    emconr diff --markdown baseline.json receipts/recorded.json >> "$GITHUB_STEP_SUMMARY"
    ```
 
@@ -70,11 +72,16 @@ jobs:
       manifest: EGRESS.toml
       emconr_ref: main
       post_summary: true
+      arch: x64
+      intoto: false
+      sarif_output: results.sarif
+      strict_unused: false
 ```
 
 The reusable workflow builds `emconr`, runs
-`emconr check --receipt-dir .emconr-receipts --markdown`, and appends the
-summary table to `$GITHUB_STEP_SUMMARY`.
+`emconr check --receipt-dir .emconr-receipts --markdown` (forwarding `intoto`,
+`sarif_output`, and `strict_unused` when set), and appends the summary table to
+`$GITHUB_STEP_SUMMARY` on the selected `x64` or `arm64` self-hosted runner.
 
 For public repositories under another owner once release binaries are
 published (Milestone 11), pin the static binary download by SHA-256 checksum

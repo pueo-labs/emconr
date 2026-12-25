@@ -132,3 +132,48 @@ saying so. Bracketed numbers point to [references.md](references.md).
     stack metadata. CI runs on both self-hosted Linux x86_64 and ARM64 runners
     using `actions/checkout@v7` (never hosted runners, never
     `cancel-in-progress: true`).
+24. **Unspecified pre-bind correlation, domain-fronting closure, and delegation
+    socket/family defense-in-depth.**
+    Pre-bound unspecified loopback sockets (`0.0.0.0:P`, `[::]:P`) fall back to
+    wildcard listener matching by source port, and IPv4-only fallback encodes
+    `198.18.0.0/15` synthetic targets into `::ffff:` mapped IPv6 addresses.
+    `Event::observed_hosts` collects DNS, TLS SNI, and HTTP `Host` names, and
+    `match_event_rules` requires every distinct observed host to match a rule
+    (permitting literal CIDR `Host: <dst_ip>`), closing SNI-vs-DNS and
+    Host-vs-DNS domain-fronting gaps. Repeated fallback resolver probes remain
+    exempted under `expect = "declared"` across multithreaded event ordering via
+    `followed_by_dns_from_same_pid`. `ParsedSockAddr::Netlink` continues
+    normally while exotic socket families (`AF_VSOCK`, `AF_PACKET`, etc.) are
+    refused (`EACCES`) and recorded; nonzero-port non-loopback UDP/RAW `bind`
+    calls are refused as `non_loopback_listen` while `:0` ephemeral binds stay
+    allowed; and built-in refused delegation Unix sockets expand to include
+    container runtime sockets (`/run/docker.sock`, `/run/podman/podman.sock`,
+    `/run/containerd/containerd.sock`, `/run/crio/crio.sock`) unless declared
+    via `allow[].unix_path`.
+25. **Protocol completeness, supervisor I/O hardening, and basename-only
+    process attribution.**
+    The in-supervisor DNS responder handles RFC 1035 Section 4.2.2 [93] TCP
+    port 53 framing (marking empty TCP :53 connects as non-silent egress), and
+    HTTP `Host` parsing handles LF line endings and HTTP `CONNECT` authorities.
+    TCP sink and DNS accept loops use `libc::poll` woken on shutdown (draining
+    queued connections to `WouldBlock` before exiting), prune finished handler
+    threads, and cap client correlation maps at 8192 entries.
+    `read_iovec_array` reads up to 1024 `iovec` descriptors in bulk via
+    `process_vm_readv` [4], child spawning tries `SYS_close_range` [95]
+    (`CLOSE_RANGE_CLOEXEC`) before scanning file descriptors, and
+    `CI_ENV_MARKERS` adds `TEAMCITY_VERSION`, `BITBUCKET_BUILD_NUMBER`,
+    `CODEBUILD_BUILD_ID`, and `DRONE`. Non-local events attach optional
+    `ppid` and `caller_module` (basename-only from `/proc/<tgid>/maps` [96],
+    never full host paths), enriching `emconr explain` with suggested
+    `[[allow]]` blocks and D-Bus warnings while keeping receipts minimal.
+26. **Offline receipt verification, kernel/sink `doctor` probes, and CI report
+    formats.**
+    `emconr verify <receipt> [--manifest] [--binary] [--json]` and the
+    read-only MCP `verify_receipt` tool verify schema/version, monotonic event
+    sequences, summary consistency, healthy coverage, silent zero-attempt
+    invariants, and optional manifest/binary SHA-256 digests and verdict
+    parity. `emconr doctor` adds `process_vm_writev`, IPv6 loopback,
+    `close_range`, and real in-supervisor sink readiness probes. `emconr check`
+    adds `--sarif` (OASIS SARIF 2.1.0 [94]), `--junit` XML, and
+    `--strict-unused`, and `.github/workflows/reusable-check.yml` exposes
+    `arch` (`x64`/`arm64`), `intoto`, `sarif_output`, and `strict_unused`.

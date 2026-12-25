@@ -1,9 +1,11 @@
 use std::fs;
+use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 
 use serde::Serialize;
 
 use super::canary::verify_canary;
+use super::mem::write_remote_mem;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
@@ -13,6 +15,9 @@ pub struct DoctorReport {
     pub new_listener_supported: bool,
     pub wait_killable_recv_supported: bool,
     pub pidfd_getfd_supported: bool,
+    pub process_vm_writev_supported: bool,
+    pub ipv6_loopback_available: bool,
+    pub close_range_supported: bool,
     pub yama_ptrace_scope: Option<u32>,
     pub userns_available: bool,
     pub tun_device_exists: bool,
@@ -21,6 +26,7 @@ pub struct DoctorReport {
     pub io_uring_blocked: bool,
     pub canary_detail: String,
     pub ready_for_seccomp: bool,
+    pub ready_for_sink: bool,
 }
 
 pub fn kernel_release() -> String {
@@ -67,11 +73,42 @@ fn probe_unprivileged_userns() -> bool {
     status.is_ok_and(|s| s.success())
 }
 
+fn probe_process_vm_writev() -> bool {
+    let mut target: u8 = 0;
+    let addr = (&raw mut target) as usize as u64;
+    write_remote_mem(std::process::id(), addr, &[0x5a]).is_ok() && target == 0x5a
+}
+
+fn probe_ipv6_loopback() -> bool {
+    TcpListener::bind("[::1]:0").is_ok()
+}
+
+fn probe_close_range() -> bool {
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    // SAFETY: Probing an empty high fd range (u32::MAX - 1..=u32::MAX) with
+    // CLOSE_RANGE_CLOEXEC leaves every open descriptor untouched.
+    unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            u32::MAX - 1,
+            u32::MAX,
+            CLOSE_RANGE_CLOEXEC,
+        ) == 0
+    }
+}
+
+fn probe_sink_binds() -> bool {
+    UdpSocket::bind("127.0.0.1:0").is_ok() && TcpListener::bind("127.0.0.1:0").is_ok()
+}
+
 pub fn run_doctor() -> DoctorReport {
     let kernel = kernel_release();
     let arch = std::env::consts::ARCH.to_string();
     let seccomp_available = check_seccomp_status_present();
     let pidfd_getfd_supported = probe_pidfd_getfd();
+    let process_vm_writev_supported = probe_process_vm_writev();
+    let ipv6_loopback_available = probe_ipv6_loopback();
+    let close_range_supported = probe_close_range();
     let yama_ptrace_scope = read_sysctl_u32("/proc/sys/kernel/yama/ptrace_scope");
     let apparmor_restrict_unprivileged_userns =
         read_sysctl_u32("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
@@ -82,6 +119,7 @@ pub fn run_doctor() -> DoctorReport {
     let wait_killable_recv_supported = canary_observed && parse_kernel_at_least(&kernel, 5, 19);
     let ready_for_seccomp =
         seccomp_available && pidfd_getfd_supported && canary_observed && io_uring_blocked;
+    let ready_for_sink = ready_for_seccomp && process_vm_writev_supported && probe_sink_binds();
 
     DoctorReport {
         kernel,
@@ -90,6 +128,9 @@ pub fn run_doctor() -> DoctorReport {
         new_listener_supported: canary_observed,
         wait_killable_recv_supported,
         pidfd_getfd_supported,
+        process_vm_writev_supported,
+        ipv6_loopback_available,
+        close_range_supported,
         yama_ptrace_scope,
         userns_available,
         tun_device_exists,
@@ -98,6 +139,7 @@ pub fn run_doctor() -> DoctorReport {
         io_uring_blocked,
         canary_detail,
         ready_for_seccomp,
+        ready_for_sink,
     }
 }
 

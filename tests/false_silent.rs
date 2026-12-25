@@ -39,6 +39,8 @@ fn make_event(kind: EventKind, syscall: &str) -> Event {
         unix_path: None,
         bytes: Some(32),
         tree_owned: None,
+        ppid: None,
+        caller_module: None,
         action: EventAction::Denied,
         declared: None,
     }

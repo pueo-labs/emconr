@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::event::{Event, EventKind};
-use super::is_fallback_resolver_socket;
 use super::manifest::{Expect, Manifest, WorkflowExpect, parse_ip_str};
+use super::{followed_by_dns_from_same_pid, is_fallback_resolver_socket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -182,8 +182,7 @@ pub fn evaluate_workflow(
     let unchanged_verified = if wf.unchanged_files.is_empty() {
         None
     } else {
-        let mut all_ok = !obs.unchanged_results.is_empty()
-            && obs.unchanged_results.len() == wf.unchanged_files.len();
+        let mut all_ok = obs.unchanged_results.len() == wf.unchanged_files.len();
         for (path, ok) in &obs.unchanged_results {
             if !ok {
                 all_ok = false;
@@ -325,12 +324,14 @@ pub fn evaluate_verdict(
         }
 
         attempts += 1;
-        let matched_rule_id = match_event(&annotated[idx], manifest);
+        let matched_rule_ids = match_event_rules(&annotated[idx], manifest);
 
-        if let Some(ref id) = matched_rule_id {
+        if let Some(first_id) = matched_rule_ids.first().cloned() {
             let target = annotated[idx].display_target();
-            annotated[idx].declared = Some(id.clone());
-            declared_used.insert(id.clone());
+            annotated[idx].declared = Some(first_id);
+            for id in matched_rule_ids {
+                declared_used.insert(id);
+            }
             if ev_kind == EventKind::DelegatedLoopback {
                 process_coverage = ProcessCoverage::ClientOnly;
             }
@@ -349,12 +350,12 @@ pub fn evaluate_verdict(
                 .is_some_and(is_fallback_resolver_socket);
         annotated[idx].declared = None;
 
-        // In expect = "declared" only, a refused fallback-capable resolver socket
-        // (systemd-resolved or nscd) does not add an extra undeclared failure if
-        // the very next event from the same pid is a captured DNS query.
+        // In expect = "declared" only, refused fallback-capable resolver sockets
+        // (systemd-resolved or nscd) do not add an extra undeclared failure if
+        // the next non-fallback event from the same pid is a captured DNS query.
         if expect == Expect::Declared
             && is_fallback_resolver
-            && next_event_is_dns_from_same_pid(&annotated[idx + 1..], ev_pid)
+            && followed_by_dns_from_same_pid(&annotated[idx + 1..], ev_pid)
         {
             continue;
         }
@@ -384,15 +385,41 @@ pub fn evaluate_verdict(
     }
 }
 
-fn next_event_is_dns_from_same_pid(rest: &[Event], pid: u32) -> bool {
-    rest.first()
-        .is_some_and(|next| next.pid == pid && next.kind == EventKind::DnsQuery)
-}
-
-fn match_event(ev: &Event, manifest: &Manifest) -> Option<String> {
+fn match_event_rules(ev: &Event, manifest: &Manifest) -> Vec<String> {
     let port = ev.dst.as_ref().map(|d| d.port);
     let proto = ev.proto.as_deref();
     let ip = ev.dst.as_ref().and_then(|d| parse_ip_str(&d.ip));
+
+    if ev.kind == EventKind::Egress {
+        let hosts = ev.observed_hosts();
+        if !hosts.is_empty() {
+            let mut matched_ids = Vec::new();
+            for host in &hosts {
+                let rule_id = manifest.allow.iter().find_map(|rule| {
+                    if rule.matches_host(host) && rule.matches_port_and_proto(port, proto) {
+                        Some(rule.id.clone())
+                    } else if let (Some(host_ip), Some(dst_ip)) = (parse_ip_str(host), ip)
+                        && host_ip == dst_ip
+                        && rule.matches_ip(dst_ip)
+                        && rule.matches_port_and_proto(port, proto)
+                    {
+                        Some(rule.id.clone())
+                    } else {
+                        None
+                    }
+                });
+                match rule_id {
+                    Some(id) => {
+                        if !matched_ids.contains(&id) {
+                            matched_ids.push(id);
+                        }
+                    }
+                    None => return Vec::new(),
+                }
+            }
+            return matched_ids;
+        }
+    }
 
     for rule in &manifest.allow {
         match ev.kind {
@@ -400,27 +427,27 @@ fn match_event(ev: &Event, manifest: &Manifest) -> Option<String> {
                 if let Some(name) = &ev.dns_name
                     && rule.matches_host(name)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
             }
             EventKind::DelegatedResolver => {
                 if let Some(path) = &ev.unix_path
                     && rule.matches_unix(path)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
             }
             EventKind::DelegatedLoopback => {
                 if let Some(p) = port
                     && rule.matches_loopback_port(p, proto)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
                 if let Some(addr) = ip
                     && rule.matches_ip(addr)
                     && rule.matches_port_and_proto(port, proto)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
             }
             EventKind::NonLoopbackListen => {
@@ -428,36 +455,26 @@ fn match_event(ev: &Event, manifest: &Manifest) -> Option<String> {
                     && rule.matches_ip(addr)
                     && rule.matches_port_and_proto(port, proto)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
             }
             EventKind::Egress => {
-                if let Some(name) = ev
-                    .dns_name
-                    .as_deref()
-                    .or(ev.sni.as_deref())
-                    .or(ev.http_host.as_deref())
-                    && rule.matches_host(name)
-                    && rule.matches_port_and_proto(port, proto)
-                {
-                    return Some(rule.id.clone());
-                }
                 if let Some(addr) = ip
                     && rule.matches_ip(addr)
                     && rule.matches_port_and_proto(port, proto)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
                 if let Some(path) = &ev.unix_path
                     && rule.matches_unix(path)
                 {
-                    return Some(rule.id.clone());
+                    return vec![rule.id.clone()];
                 }
             }
             EventKind::LocalUnix | EventKind::LocalLoopback => {}
         }
     }
-    None
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -494,6 +511,8 @@ mod tests {
             unix_path: None,
             bytes: None,
             tree_owned: None,
+            ppid: None,
+            caller_module: None,
             action: EventAction::Denied,
             declared: None,
         }
@@ -648,5 +667,154 @@ why = "pre-existing synthetic test stub"
         let res = evaluate_verdict(&[ev], &healthy_coverage(), &m, Expect::Declared, false);
         assert_eq!(res.verdict, Verdict::MatchesDeclared);
         assert_eq!(res.process_coverage, ProcessCoverage::ClientOnly);
+    }
+
+    #[test]
+    fn verdict_workflow_and_path_status_as_str_match_expected() {
+        assert_eq!(Verdict::Silent.as_str(), "silent");
+        assert_eq!(Verdict::MatchesDeclared.as_str(), "matches_declared");
+        assert_eq!(Verdict::UndeclaredEgress.as_str(), "undeclared_egress");
+        assert_eq!(Verdict::Inconclusive.as_str(), "inconclusive");
+
+        assert_eq!(WorkflowStatus::Passed.as_str(), "passed");
+        assert_eq!(WorkflowStatus::Failed.as_str(), "failed");
+        assert_eq!(WorkflowStatus::NotAsserted.as_str(), "not_asserted");
+
+        assert_eq!(PathExercised::Intended.as_str(), "intended");
+        assert_eq!(PathExercised::Fallback.as_str(), "fallback");
+        assert_eq!(PathExercised::Absent.as_str(), "absent");
+        assert_eq!(PathExercised::NotAsserted.as_str(), "not_asserted");
+    }
+
+    #[test]
+    fn evaluate_workflow_and_combined_exit_code_cover_all_guards() {
+        let base_obs = WorkflowObservations {
+            subject_exit: Some(0),
+            timed_out: false,
+            stdout_witness_matched: true,
+            stdout_fallback_matched: false,
+            witness_file_sha256: Some("0123456789abcdef".to_string()),
+            unchanged_results: vec![("keep.txt".to_string(), true)],
+            process_coverage: ProcessCoverage::FullTree,
+            tree_loopback_listeners: 1,
+            coverage_healthy: true,
+        };
+
+        // None -> not asserted, exit follows network verdict.
+        let none_wf = evaluate_workflow(None, &base_obs);
+        assert_eq!(none_wf.status, WorkflowStatus::NotAsserted);
+        assert_eq!(none_wf.path_exercised, PathExercised::NotAsserted);
+        assert_eq!(combined_exit_code(Verdict::Silent, &none_wf), 0);
+        assert_eq!(combined_exit_code(Verdict::MatchesDeclared, &none_wf), 0);
+        assert_eq!(combined_exit_code(Verdict::UndeclaredEgress, &none_wf), 1);
+        assert_eq!(combined_exit_code(Verdict::Inconclusive, &none_wf), 2);
+
+        let full_wf = WorkflowExpect {
+            expect_exit: Some(vec![0]),
+            witness_file: Some("out.bin".to_string()),
+            witness_stdout: Some("OK".to_string()),
+            fallback_stdout: Some("FALLBACK".to_string()),
+            unchanged_files: vec!["keep.txt".to_string()],
+            require_server_coverage: true,
+        };
+        let passed = evaluate_workflow(Some(&full_wf), &base_obs);
+        assert_eq!(passed.status, WorkflowStatus::Passed);
+        assert_eq!(passed.path_exercised, PathExercised::Intended);
+        assert_eq!(passed.unchanged_verified, Some(true));
+        assert_eq!(passed.server_coverage_met, Some(true));
+        assert!(passed.reason.is_none());
+        assert_eq!(combined_exit_code(Verdict::Silent, &passed), 0);
+        assert_eq!(combined_exit_code(Verdict::Inconclusive, &passed), 2);
+        assert_eq!(combined_exit_code(Verdict::UndeclaredEgress, &passed), 1);
+
+        // Both witness and fallback matching does not misclassify as fallback.
+        let both_stdout = WorkflowObservations {
+            stdout_fallback_matched: true,
+            ..base_obs.clone()
+        };
+        let both_res = evaluate_workflow(Some(&full_wf), &both_stdout);
+        assert_eq!(both_res.status, WorkflowStatus::Passed);
+        assert_eq!(both_res.path_exercised, PathExercised::Intended);
+
+        // Fallback alone without intended witness triggers Fallback failure.
+        let fb_obs = WorkflowObservations {
+            stdout_witness_matched: false,
+            stdout_fallback_matched: true,
+            ..base_obs.clone()
+        };
+        let fb_res = evaluate_workflow(Some(&full_wf), &fb_obs);
+        assert_eq!(fb_res.status, WorkflowStatus::Failed);
+        assert_eq!(fb_res.path_exercised, PathExercised::Fallback);
+        assert!(
+            fb_res
+                .witness
+                .as_deref()
+                .is_some_and(|w| w.contains("stdout_fallback_matched"))
+        );
+        assert!(
+            fb_res
+                .reason
+                .as_deref()
+                .is_some_and(|r| !r.contains("intended stdout witness was not observed"))
+        );
+        assert_eq!(combined_exit_code(Verdict::Silent, &fb_res), 1);
+
+        // Missing intended witness without fallback reports Absent + witness reason.
+        let absent_obs = WorkflowObservations {
+            stdout_witness_matched: false,
+            stdout_fallback_matched: false,
+            witness_file_sha256: None,
+            subject_exit: Some(7),
+            ..base_obs.clone()
+        };
+        let absent_res = evaluate_workflow(Some(&full_wf), &absent_obs);
+        assert_eq!(absent_res.status, WorkflowStatus::Failed);
+        assert_eq!(absent_res.path_exercised, PathExercised::Absent);
+        let r = absent_res.reason.as_deref().unwrap_or("");
+        assert!(r.contains("intended stdout witness was not observed"));
+        assert!(r.contains("witness file missing or empty"));
+        assert!(r.contains("did not match expected"));
+
+        // Unchanged file mismatch, empty results, and incomplete set.
+        let bad_unchanged = WorkflowObservations {
+            unchanged_results: vec![("keep.txt".to_string(), false)],
+            ..base_obs.clone()
+        };
+        assert_eq!(
+            evaluate_workflow(Some(&full_wf), &bad_unchanged).unchanged_verified,
+            Some(false)
+        );
+        let empty_unchanged = WorkflowObservations {
+            unchanged_results: vec![],
+            ..base_obs.clone()
+        };
+        let emp_res = evaluate_workflow(Some(&full_wf), &empty_unchanged);
+        assert_eq!(emp_res.unchanged_verified, Some(false));
+        assert!(
+            emp_res
+                .reason
+                .as_deref()
+                .is_some_and(|s| s.contains("incomplete"))
+        );
+
+        // Server coverage guards: unhealthy coverage, client_only, zero listeners.
+        for bad_cov in [
+            WorkflowObservations {
+                coverage_healthy: false,
+                ..base_obs.clone()
+            },
+            WorkflowObservations {
+                process_coverage: ProcessCoverage::ClientOnly,
+                ..base_obs.clone()
+            },
+            WorkflowObservations {
+                tree_loopback_listeners: 0,
+                ..base_obs
+            },
+        ] {
+            let res = evaluate_workflow(Some(&full_wf), &bad_cov);
+            assert_eq!(res.status, WorkflowStatus::Failed);
+            assert_eq!(res.server_coverage_met, Some(false));
+        }
     }
 }

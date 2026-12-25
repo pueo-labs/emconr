@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -12,12 +13,14 @@ use std::time::Duration;
 
 use crate::model::{DstAddr, Event, EventAction, EventKind, manifest::normalize_ip};
 
-use super::dns_responder::SharedEventLog;
+use super::dns_responder::{SharedEventLog, insert_loopback_client};
 use super::parse::{parse_http_host, parse_tls_sni};
 
 #[derive(Debug, Clone)]
 pub struct SinkConnMeta {
     pub pid: u32,
+    pub ppid: Option<u32>,
+    pub caller_module: Option<String>,
     pub comm: String,
     pub orig_ip: IpAddr,
     pub orig_port: u16,
@@ -35,6 +38,36 @@ pub struct TcpSink {
 
 fn normalize_sockaddr(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(normalize_ip(addr.ip()), addr.port())
+}
+
+fn remove_loopback_conn(
+    map: &mut HashMap<SocketAddr, SinkConnMeta>,
+    peer: SocketAddr,
+) -> Option<SinkConnMeta> {
+    let norm = normalize_sockaddr(peer);
+    if let Some(meta) = map.remove(&norm) {
+        return Some(meta);
+    }
+    if norm.ip().is_loopback() {
+        let port = norm.port();
+        if norm.is_ipv4() {
+            if let Some(meta) =
+                map.remove(&SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))
+            {
+                return Some(meta);
+            }
+            if let Some(meta) =
+                map.remove(&SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port))
+            {
+                return Some(meta);
+            }
+        } else if let Some(meta) =
+            map.remove(&SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port))
+        {
+            return Some(meta);
+        }
+    }
+    None
 }
 
 impl TcpSink {
@@ -99,12 +132,16 @@ impl TcpSink {
 
     pub fn register_conn(&self, local_addr: SocketAddr, meta: SinkConnMeta) {
         if let Ok(mut map) = self.conn_map.lock() {
-            map.insert(normalize_sockaddr(local_addr), meta);
+            insert_loopback_client(&mut map, local_addr, meta);
         }
     }
 
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect_timeout(&self.v4_addr, Duration::from_millis(20));
+        if let Some(v6_addr) = self.v6_addr {
+            let _ = TcpStream::connect_timeout(&v6_addr, Duration::from_millis(20));
+        }
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -129,13 +166,20 @@ fn accept_loop(
     loop {
         match listener.accept() {
             Ok((stream, peer)) => {
-                let norm_peer = normalize_sockaddr(peer);
-                let meta = conn_map.lock().ok().and_then(|mut m| m.remove(&norm_peer));
+                let meta = conn_map
+                    .lock()
+                    .ok()
+                    .and_then(|mut m| remove_loopback_conn(&mut m, peer));
+                if meta.is_none() && stop.load(Ordering::Acquire) {
+                    drop(stream);
+                    continue;
+                }
                 let log = Arc::clone(&event_log);
                 let handle = thread::spawn(move || {
                     handle_sink_stream(stream, meta, log);
                 });
                 if let Ok(mut vec) = handlers.lock() {
+                    vec.retain(|h| !h.is_finished());
                     vec.push(handle);
                 }
             }
@@ -143,7 +187,13 @@ fn accept_loop(
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                thread::sleep(Duration::from_millis(5));
+                let mut pfd = libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: pfd references an open TcpListener fd owned by this thread.
+                let _ = unsafe { libc::poll(&mut pfd, 1, 50) };
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
@@ -157,7 +207,7 @@ fn handle_sink_stream(
     event_log: Arc<Mutex<SharedEventLog>>,
 ) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
 
     let mut collected = Vec::with_capacity(2048);
     let mut chunk = [0u8; 4096];
@@ -191,10 +241,20 @@ fn handle_sink_stream(
         }
     }
 
-    let (pid, comm, orig_ip, orig_port, dns_name) = match meta {
-        Some(m) => (m.pid, m.comm, m.orig_ip, m.orig_port, m.dns_name),
+    let (pid, ppid, caller_module, comm, orig_ip, orig_port, dns_name) = match meta {
+        Some(m) => (
+            m.pid,
+            m.ppid,
+            m.caller_module,
+            m.comm,
+            m.orig_ip,
+            m.orig_port,
+            m.dns_name,
+        ),
         None => (
             std::process::id(),
+            None,
+            None,
             "unknown".to_string(),
             IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             0,
@@ -226,6 +286,8 @@ fn handle_sink_stream(
             unix_path: None,
             bytes: Some(collected.len() as u64),
             tree_owned: None,
+            ppid,
+            caller_module,
             action: EventAction::Sunk,
             declared: None,
         });

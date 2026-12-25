@@ -101,17 +101,16 @@ fn extract_destinations(events: &[Event]) -> BTreeSet<String> {
                 }
             }
             EventKind::Egress => {
-                if let Some(name) = ev
-                    .dns_name
-                    .as_deref()
-                    .or(ev.sni.as_deref())
-                    .or(ev.http_host.as_deref())
-                {
+                let hosts = ev.observed_hosts();
+                if !hosts.is_empty() {
                     let port = ev.dst.as_ref().map_or(0, |d| d.port);
-                    format!(
-                        "host:{proto}:{}:{port}",
-                        name.trim_end_matches('.').to_ascii_lowercase()
-                    )
+                    for name in hosts {
+                        out.insert(format!(
+                            "host:{proto}:{}:{port}",
+                            name.trim_end_matches('.').to_ascii_lowercase()
+                        ));
+                    }
+                    continue;
                 } else if let Some(dst) = &ev.dst {
                     format!("ip:{proto}:{}:{}", dst.ip, dst.port)
                 } else if let Some(path) = &ev.unix_path {
@@ -207,6 +206,8 @@ mod tests {
             unix_path: None,
             bytes: Some(30),
             tree_owned: None,
+            ppid: None,
+            caller_module: None,
             action: EventAction::Faked,
             declared: None,
         }

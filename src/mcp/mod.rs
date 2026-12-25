@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::model::{Manifest, diff_receipts};
+use crate::model::{Manifest, diff_receipts, sha256_file, verify_receipt};
 use crate::report::format_explain_event;
 use crate::runner::{load_receipt_file, run_named_scenario};
 use crate::supervise::doctor::run_doctor;
@@ -239,6 +239,20 @@ fn list_tools(allow_run: bool) -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "verify_receipt",
+            "description": "Verify a local receipt JSON file (or in-toto Statement) for internal consistency, optional manifest parity, and binary SHA-256.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "manifest_path": { "type": "string" },
+                    "binary_path": { "type": "string" }
+                }
+            }
+        }),
     ];
     if allow_run {
         tools.push(json!({
@@ -365,6 +379,52 @@ fn handle_tools_call(id: Value, params: &Value, allow_run: bool) -> Value {
                 Err(err) => rpc_result(id, tool_text(err, true)),
             }
         }
+        "verify_receipt" => {
+            let Some(path) = non_empty_str(&args, "path") else {
+                return rpc_error(
+                    id,
+                    -32602,
+                    "invalid params: 'path' must be a non-empty string",
+                );
+            };
+            let manifest_path = match optional_non_empty_str(&args, "manifest_path") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, -32602, &msg),
+            };
+            let binary_path = match optional_non_empty_str(&args, "binary_path") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, -32602, &msg),
+            };
+            let receipt = match load_receipt_file(Path::new(path)) {
+                Ok(r) => r,
+                Err(err) => return rpc_result(id, tool_text(err, true)),
+            };
+            let loaded_manifest = match manifest_path {
+                Some(mp) => match Manifest::from_file(Path::new(mp)) {
+                    Ok(pair) => Some(pair),
+                    Err(err) => return rpc_result(id, tool_text(err.to_string(), true)),
+                },
+                None => None,
+            };
+            let binary_sha = match binary_path {
+                Some(bp) => match sha256_file(Path::new(bp)) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        return rpc_result(
+                            id,
+                            tool_text(format!("failed to hash {bp}: {err}"), true),
+                        );
+                    }
+                },
+                None => None,
+            };
+            let manifest_ref = loaded_manifest.as_ref().map(|(m, raw)| (m, raw.as_slice()));
+            let verification = verify_receipt(&receipt, manifest_ref, binary_sha.as_deref());
+            match serde_json::to_string_pretty(&verification) {
+                Ok(text) => rpc_result(id, tool_text(text, false)),
+                Err(e) => rpc_result(id, tool_text(format!("serialization error: {e}"), true)),
+            }
+        }
         "run_scenario" => {
             if !allow_run {
                 return rpc_result(
@@ -408,4 +468,14 @@ fn non_empty_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
+}
+
+fn optional_non_empty_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(_) => Err(format!(
+            "invalid params: '{key}' must be a non-empty string"
+        )),
+    }
 }

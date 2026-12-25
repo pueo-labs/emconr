@@ -18,10 +18,30 @@ on:
         required: false
         type: boolean
         default: true
+      arch:
+        description: Runner architecture (x64 or arm64)
+        required: false
+        type: string
+        default: x64
+      intoto:
+        description: Wrap saved receipts as in-toto Statement v1
+        required: false
+        type: boolean
+        default: false
+      sarif_output:
+        description: Optional path to write SARIF 2.1.0 output
+        required: false
+        type: string
+        default: ""
+      strict_unused:
+        description: Fail with exit 1 if any allow rule is unused across all scenarios
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   emconr-check:
-    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    runs-on: ${{ inputs.arch == 'arm64' && fromJSON('["self-hosted", "Linux", "ARM64", "pueo-linux-arm64"]') || fromJSON('["self-hosted", "Linux", "X64", "pueo-linux"]') }}
     steps:
       - name: Checkout caller repository
         uses: actions/checkout@v7
@@ -47,11 +67,28 @@ jobs:
 
       - name: Run emconr check
         working-directory: caller
+        env:
+          INPUT_MANIFEST: ${{ inputs.manifest }}
+          INPUT_POST_SUMMARY: ${{ inputs.post_summary }}
+          INPUT_INTOTO: ${{ inputs.intoto }}
+          INPUT_SARIF_OUTPUT: ${{ inputs.sarif_output }}
+          INPUT_STRICT_UNUSED: ${{ inputs.strict_unused }}
         run: |
           EMCONR="$GITHUB_WORKSPACE/emconr-src/target/release/emconr"
           mkdir -p .emconr-receipts
-          if [ "${{ inputs.post_summary }}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            "$EMCONR" check --receipt-dir .emconr-receipts --markdown "${{ inputs.manifest }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          ARGS=(check --receipt-dir .emconr-receipts)
+          if [ "$INPUT_INTOTO" = "true" ]; then
+            ARGS+=(--intoto)
+          fi
+          if [ -n "$INPUT_SARIF_OUTPUT" ]; then
+            ARGS+=(--sarif "$INPUT_SARIF_OUTPUT")
+          fi
+          if [ "$INPUT_STRICT_UNUSED" = "true" ]; then
+            ARGS+=(--strict-unused)
+          fi
+          if [ "$INPUT_POST_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            ARGS+=(--markdown)
+            "$EMCONR" "${ARGS[@]}" "$INPUT_MANIFEST" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            "$EMCONR" check --receipt-dir .emconr-receipts "${{ inputs.manifest }}"
+            "$EMCONR" "${ARGS[@]}" "$INPUT_MANIFEST"
           fi

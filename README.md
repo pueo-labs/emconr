@@ -8,17 +8,19 @@ declare. Nothing leaves the machine. No root. One static binary.
 
 > **Status: early development (pre-release).** `seccomp` mode, unprivileged
 > in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `record`,
-> `diff`, `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt v1, `--intoto`
-> wrapping and CI signing docs, in-supervisor DNS answering (with
-> source-address rewrite), TLS SNI and HTTP `Host` capture, default refusal of
-> built-in delegating resolver Unix sockets, `loopback = "tree"`, CI marker
-> stripping, the 15-row false-silent corpus, independent workflow acceptance
-> with path witnesses and server-coverage guards, soak `--summary-interval`
-> summaries, and a read-only-by-default stdio MCP server are implemented.
-> Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners. Reusable
-> self-hosted CI, static musl release workflow, and AUR packaging files are
-> ready; the optional namespace+smoltcp sink remains deferred. No release tag
-> has been published yet.
+> `diff`, `verify`, `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt v1,
+> `--intoto` wrapping, SARIF 2.1.0 / JUnit XML / `--strict-unused` CI outputs,
+> in-supervisor UDP and TCP DNS answering (with source-address rewrite), TLS
+> SNI and HTTP `Host` capture (with domain-fronting mismatch checks), default
+> refusal of built-in resolver and container delegation Unix sockets,
+> `loopback = "tree"`, CI marker stripping, basename-only `caller_module`
+> attribution, the false-silent and hardening corpora, independent workflow
+> acceptance with path witnesses and server-coverage guards, soak
+> `--summary-interval` summaries, and a read-only-by-default stdio MCP server are
+> implemented. Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners.
+> Reusable self-hosted CI, static musl release workflow, and AUR packaging files
+> are ready; the optional namespace+smoltcp sink remains deferred. No release
+> tag has been published yet.
 
 Recorded session against synthetic documentation targets (binary path
 shortened to `./emconr`):
