@@ -13,10 +13,11 @@ and `both` modes (`doctor`, `run`, `check`, `record`, `diff`, `lint`, `verify`,
 SARIF 2.1.0 / JUnit XML / `--strict-unused` / `-j` CI outputs, in-supervisor
 UDP and TCP DNS answering with source-address rewrite, TLS SNI / HTTP `Host` /
 h2c `:authority` / TFO capture with domain-fronting mismatch checks, default
-refusal of built-in resolver and container delegation Unix sockets,
-`loopback = "tree"`, CI marker stripping, basename-only `caller_module`
-attribution, the false-silent and hardening corpora, independent workflow
-acceptance with path witnesses and server-coverage guards, soak
+refusal of built-in resolver, container delegation, and system D-Bus Unix
+sockets, Landlock ABI probing, `loopback = "tree"`, CI marker stripping,
+basename-only `caller_module` attribution, the false-silent, hardening, and
+ecosystem adoption corpora (including static musl DNS checks), independent
+workflow acceptance with path witnesses and server-coverage guards, soak
 `--summary-interval` summaries, a read-only-by-default stdio MCP server, and
 native Linux x86_64/ARM64 self-hosted CI, reusable check workflow, static musl
 release workflow, and AUR packaging files are implemented. Optional

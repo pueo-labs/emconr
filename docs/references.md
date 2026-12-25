@@ -128,3 +128,5 @@ time). Counts change; treat them as a snapshot.
 96. proc_pid_maps(5), Linux man-pages (`/proc/[pid]/maps`). https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html
 97. RFC 9113, HTTP/2 (Section 3.4, HTTP/2 Connection Preface). https://www.rfc-editor.org/rfc/rfc9113.html
 98. RFC 7541, HPACK: Header Compression for HTTP/2 (Appendix B, Huffman Code). https://www.rfc-editor.org/rfc/rfc7541.html
+99. Linux Landlock LSM documentation (`landlock_create_ruleset(2)`, ABI version query). https://docs.kernel.org/userspace-api/landlock.html
+100. systemd `org.freedesktop.resolve1(5)` D-Bus interface (`io.systemd.Resolve` / system bus). https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.resolve1.html

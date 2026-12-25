@@ -275,18 +275,30 @@ pub struct Coverage {
 }
 
 impl Coverage {
-    pub fn is_healthy(&self, sink_required: bool) -> bool {
-        if self.seccomp != "active"
-            || self.io_uring != "blocked"
-            || self.canary != "observed"
-            || self.supervisor != "healthy"
-        {
-            return false;
+    /// Returns human-readable descriptors for every unhealthy coverage field,
+    /// or an empty vector when harness coverage is complete.
+    pub fn failure_reasons(&self, sink_required: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.seccomp != "active" {
+            out.push(format!("seccomp={}", self.seccomp));
+        }
+        if self.io_uring != "blocked" {
+            out.push(format!("io_uring={}", self.io_uring));
         }
         if sink_required && self.sink != "active" {
-            return false;
+            out.push(format!("sink={}", self.sink));
         }
-        true
+        if self.canary != "observed" {
+            out.push(format!("canary={}", self.canary));
+        }
+        if self.supervisor != "healthy" {
+            out.push(format!("supervisor={}", self.supervisor));
+        }
+        out
+    }
+
+    pub fn is_healthy(&self, sink_required: bool) -> bool {
+        self.failure_reasons(sink_required).is_empty()
     }
 }
 
@@ -521,29 +533,47 @@ mod tests {
     #[test]
     fn false_pass_guard_unhealthy_coverage_is_always_inconclusive() {
         let m = Manifest::empty(RunMode::Seccomp, "60s".to_string());
-        for bad in [
-            Coverage {
-                seccomp: "missing".to_string(),
-                ..healthy_coverage()
-            },
-            Coverage {
-                io_uring: "open".to_string(),
-                ..healthy_coverage()
-            },
-            Coverage {
-                canary: "missed".to_string(),
-                ..healthy_coverage()
-            },
-            Coverage {
-                supervisor: "faulted".to_string(),
-                ..healthy_coverage()
-            },
+        for (bad, expected_reason) in [
+            (
+                Coverage {
+                    seccomp: "missing".to_string(),
+                    ..healthy_coverage()
+                },
+                "seccomp=missing",
+            ),
+            (
+                Coverage {
+                    io_uring: "open".to_string(),
+                    ..healthy_coverage()
+                },
+                "io_uring=open",
+            ),
+            (
+                Coverage {
+                    canary: "missed".to_string(),
+                    ..healthy_coverage()
+                },
+                "canary=missed",
+            ),
+            (
+                Coverage {
+                    supervisor: "faulted".to_string(),
+                    ..healthy_coverage()
+                },
+                "supervisor=faulted",
+            ),
         ] {
+            assert_eq!(bad.failure_reasons(false), vec![expected_reason]);
             let res = evaluate_verdict(&[], &bad, &m, Expect::Silent, false);
             assert_eq!(res.verdict, Verdict::Inconclusive);
             assert_eq!(res.verdict.exit_code(), 2);
         }
 
+        assert!(healthy_coverage().failure_reasons(false).is_empty());
+        assert_eq!(
+            healthy_coverage().failure_reasons(true),
+            vec!["sink=not_requested"]
+        );
         let res = evaluate_verdict(&[], &healthy_coverage(), &m, Expect::Silent, true);
         assert_eq!(res.verdict, Verdict::Inconclusive);
     }

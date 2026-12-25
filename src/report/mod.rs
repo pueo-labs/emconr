@@ -86,9 +86,15 @@ pub fn format_receipt_text(receipt: &Receipt, use_color: bool) -> String {
         ),
         Verdict::Inconclusive => format!("{amber}INCONCLUSIVE{reset}"),
     };
+    let sink_required = receipt.run.mode.iter().any(|m| m == "sink");
+    let cov_failures = receipt.coverage.failure_reasons(sink_required);
+    let coverage_label = if cov_failures.is_empty() {
+        "active".to_string()
+    } else {
+        format!("incomplete ({})", cov_failures.join(", "))
+    };
     out.push_str(&format!(
-        "  verdict: {verdict_line}  coverage: {}  process: {}\n",
-        receipt.coverage.seccomp,
+        "  verdict: {verdict_line}  coverage: {coverage_label}  process: {}\n",
         match receipt.process_coverage {
             crate::model::ProcessCoverage::FullTree => "full_tree",
             crate::model::ProcessCoverage::ClientOnly => "client_only",
@@ -158,6 +164,12 @@ pub fn format_doctor_text(report: &DoctorReport) -> String {
     out.push_str(&format!(
         "close_range: {}\n",
         yes_no(report.close_range_supported)
+    ));
+    out.push_str(&format!(
+        "landlock abi: {}\n",
+        report
+            .landlock_abi
+            .map_or_else(|| "unavailable".to_string(), |v| format!("v{v}"))
     ));
     out.push_str(&format!(
         "yama ptrace_scope: {}\n",
@@ -239,13 +251,21 @@ pub fn format_explain_event(receipt: &Receipt, event_seq: Option<u64>) -> Result
 
     let mut out = format_receipt_text(receipt, false);
     let mut attrs = BTreeSet::new();
-    let mut saw_dbus = false;
+    let mut saw_session_dbus = false;
+    let mut saw_allowed_system_dbus = false;
     for ev in &receipt.events {
-        if ev.kind == EventKind::LocalUnix
-            && let Some(path) = &ev.unix_path
-            && (path.contains("system_bus_socket") || path.contains("/dbus/"))
-        {
-            saw_dbus = true;
+        if let Some(path) = &ev.unix_path {
+            if path.contains("system_bus_socket")
+                && ev.action == crate::model::EventAction::AllowedLocal
+            {
+                saw_allowed_system_dbus = true;
+            } else if ev.kind == EventKind::LocalUnix
+                && ((path.starts_with("/run/user/") && path.ends_with("/bus"))
+                    || path.contains("/dbus/")
+                    || path.contains("system_bus_socket"))
+            {
+                saw_session_dbus = true;
+            }
         }
         if ev.kind.is_non_local() && (ev.ppid.is_some() || ev.caller_module.is_some()) {
             let ppid_s = ev.ppid.map_or_else(|| "?".to_string(), |p| p.to_string());
@@ -262,9 +282,14 @@ pub fn format_explain_event(receipt: &Receipt, event_seq: Option<u64>) -> Result
             out.push_str(&format!("  - {item}\n"));
         }
     }
-    if saw_dbus {
+    if saw_allowed_system_dbus {
         out.push_str(
-            "Warning: subject contacted a D-Bus socket; D-Bus delegation (such as org.freedesktop.resolve1) is a documented limit.\n",
+            "Warning: subject connected to explicitly allowed system D-Bus socket; system D-Bus services (such as org.freedesktop.resolve1) can delegate egress outside the supervised tree.\n",
+        );
+    }
+    if saw_session_dbus {
+        out.push_str(
+            "Warning: subject contacted a session D-Bus / portal socket; session D-Bus and desktop portal delegation remain a documented limit.\n",
         );
     }
     if !receipt.summary.undeclared.is_empty() {

@@ -36,14 +36,15 @@ pub const BUILTIN_REFUSED_RESOLVER_SOCKETS: &[&str] = &[
     "/run/avahi-daemon/socket",
 ];
 
-/// Built-in container and orchestrator Unix sockets that can delegate egress
-/// outside the supervised process tree and are refused by default unless
-/// explicitly declared via `allow[].unix_path`.
+/// Built-in container, orchestrator, and system bus Unix sockets that can
+/// delegate egress outside the supervised process tree and are refused by
+/// default unless explicitly declared via `allow[].unix_path`.
 pub const BUILTIN_REFUSED_DELEGATION_SOCKETS: &[&str] = &[
     "/run/docker.sock",
     "/run/podman/podman.sock",
     "/run/containerd/containerd.sock",
     "/run/crio/crio.sock",
+    "/run/dbus/system_bus_socket",
 ];
 
 /// Resolver sockets whose refusal may fall back to a captured DNS query from

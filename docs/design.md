@@ -43,13 +43,13 @@ namespace+smoltcp sink remains deferred. Bracketed numbers point to
 4. For each notification the supervisor reads the arguments with
    `process_vm_readv` [4], checks `SECCOMP_IOCTL_NOTIF_ID_VALID` [2], and
    responds:
-   - Built-in delegating resolver and container delegation Unix sockets
-     (`/run/systemd/resolve/io.systemd.Resolve` [76], `/run/nscd/socket`,
-     `/run/avahi-daemon/socket`, `/run/docker.sock`, `/run/podman/podman.sock`,
-     `/run/containerd/containerd.sock`, `/run/crio/crio.sock`, including
+   - Built-in delegating resolver, container delegation, and system D-Bus
+     Unix sockets (`/run/systemd/resolve/io.systemd.Resolve` [76],
+     `/run/nscd/socket`, `/run/avahi-daemon/socket`, `/run/docker.sock`,
+     `/run/podman/podman.sock`, `/run/containerd/containerd.sock`,
+     `/run/crio/crio.sock`, `/run/dbus/system_bus_socket` [100], including
      normalized `/var/run/...` paths): refused with `ECONNREFUSED` and
-     recorded as `delegated_resolver` unless explicitly allowed in
-     `EGRESS.toml`.
+     recorded unless explicitly allowed in `EGRESS.toml`.
    - `bind` and `listen` execute on the subject's behalf via `pidfd_getfd`
      (no `CONTINUE`). Loopback listeners started by the subject tree are
      tracked [79]; non-loopback `listen` calls and nonzero-port non-loopback
@@ -165,7 +165,7 @@ emconr record [--output EGRESS.toml] [--merge EGRESS.toml] -- <command>...
 emconr diff <old.json|old_dir> <new.json|new_dir> [--json] [--markdown]
 emconr lint [EGRESS.toml] [--strict] [--json] [--receipt-dir <dir>]
 emconr verify <receipt> [--manifest EGRESS.toml] [--binary <path>] [--json]
-emconr doctor [--json]              # kernel, seccomp, sink, userns, TUN, canary self-test
+emconr doctor [--json]              # kernel, seccomp, sink, Landlock ABI, userns, TUN, canary self-test
 emconr explain <receipt> [event]    # plain-language reading, attribution, suggested [[allow]]
 emconr demo                         # bundled noisy fixture for a first look
 emconr mcp [--allow-run]            # stdio MCP server, read-only by default
@@ -198,7 +198,7 @@ parsing and answer building (UDP and TCP [93]), TLS ClientHello SNI parsing,
 HTTP Host/absolute-URI and HTTP/2 cleartext HPACK `:authority` parsing
 [97] [98], static manifest linting, offline receipt verification, SARIF 2.1.0
 [94] and JUnit XML formatters, `close_range(2)` [95] descriptor sanitization,
-`/proc/<tgid>/maps` [96] basename extraction, the netlink calls that configure
+Landlock ABI version probing [99], `/proc/<tgid>/maps` [96] basename extraction, the netlink calls that configure
 the TUN device, the MCP stdio server, and terminal styling.
 
 ## Left out on purpose

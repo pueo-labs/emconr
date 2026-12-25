@@ -612,3 +612,114 @@ fn sink_mode_preserves_zero_false_silents() {
     );
     drop(outside);
 }
+
+#[test]
+fn row_16_system_dbus_refused_by_default_and_allowable() {
+    use emconr::model::{LintSeverity, lint_manifest};
+
+    let m_default = Manifest::empty(RunMode::Seccomp, "10s".to_string());
+    for raw_path in [
+        "/run/dbus/system_bus_socket",
+        "/var/run/dbus/system_bus_socket",
+    ] {
+        let code = format!(
+            concat!(
+                "import socket, errno\n",
+                "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n",
+                "try:\n",
+                "    s.connect({sock:?})\n",
+                "    raise SystemExit(10)\n",
+                "except OSError as e:\n",
+                "    assert e.errno == errno.ECONNREFUSED, e\n",
+                "finally:\n",
+                "    s.close()\n"
+            ),
+            sock = raw_path
+        );
+        let out = run_py(&code, m_default.clone(), BTreeMap::new());
+        assert_eq!(out.subject_exit, Some(0));
+        assert!(out.events.iter().any(|e| {
+            e.kind == EventKind::Egress
+                && e.family == "unix"
+                && e.action == EventAction::Denied
+                && e.unix_path.as_deref() == Some("/run/dbus/system_bus_socket")
+        }));
+        let eval = evaluate_verdict(
+            &out.events,
+            &out.coverage,
+            &m_default,
+            Expect::Silent,
+            false,
+        );
+        assert_eq!(eval.verdict, Verdict::UndeclaredEgress);
+        assert_ne!(eval.verdict, Verdict::Silent);
+    }
+
+    // Explicitly allowing /run/dbus/system_bus_socket passes Expect::Declared and triggers lint info.
+    let m_allow = Manifest::parse_toml(
+        r#"
+version = 1
+[[allow]]
+id = "system-dbus"
+unix_path = "/run/dbus/system_bus_socket"
+why = "synthetic declared system bus check"
+[[scenario]]
+name = "s"
+run = ["true"]
+expect = "declared"
+"#,
+    )
+    .unwrap();
+    let allow_code = concat!(
+        "import socket\n",
+        "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n",
+        "try: s.connect('/run/dbus/system_bus_socket')\n",
+        "except OSError: pass\n",
+        "finally: s.close()\n"
+    );
+    let out_allow = run_py(allow_code, m_allow.clone(), BTreeMap::new());
+    let eval_allow = evaluate_verdict(
+        &out_allow.events,
+        &out_allow.coverage,
+        &m_allow,
+        Expect::Declared,
+        false,
+    );
+    assert_eq!(eval_allow.verdict, Verdict::MatchesDeclared);
+    let lint_rep = lint_manifest(&m_allow, &[]);
+    assert!(lint_rep.findings.iter().any(|f| {
+        f.code == "builtin-delegation-allowed"
+            && f.severity == LintSeverity::Info
+            && f.rule_id.as_deref() == Some("system-dbus")
+    }));
+
+    // Non-delegating local Unix sockets outside built-in refusal lists stay LocalUnix under defaults.unix = "allow".
+    let custom_sock = format!("/tmp/emconr-nondeleg-{}.sock", std::process::id());
+    let local_code = format!(
+        concat!(
+            "import socket\n",
+            "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n",
+            "try: s.connect({sock:?})\n",
+            "except OSError: pass\n",
+            "finally: s.close()\n"
+        ),
+        sock = custom_sock
+    );
+    let out_local = run_py(&local_code, m_default.clone(), BTreeMap::new());
+    assert!(out_local.events.iter().any(|e| {
+        e.kind == EventKind::LocalUnix
+            && e.action == EventAction::AllowedLocal
+            && e.unix_path.as_deref() == Some(custom_sock.as_str())
+    }));
+    assert_eq!(
+        evaluate_verdict(
+            &out_local.events,
+            &out_local.coverage,
+            &m_default,
+            Expect::Silent,
+            false
+        )
+        .verdict,
+        Verdict::Silent
+    );
+}

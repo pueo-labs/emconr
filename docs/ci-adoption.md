@@ -75,14 +75,19 @@ jobs:
       emconr_ref: main
       post_summary: true
       arch: x64
+      lint: false
+      jobs: "1"
+      fail_fast: false
       intoto: false
       sarif_output: results.sarif
+      junit_output: ""
       strict_unused: false
 ```
 
-The reusable workflow builds `emconr`, runs
-`emconr check --receipt-dir .emconr-receipts --markdown` (forwarding `intoto`,
-`sarif_output`, and `strict_unused` when set), and appends the summary table to
+The reusable workflow builds `emconr`, optionally runs `emconr lint --strict`
+(`lint: true`), runs `emconr check -j <jobs> --receipt-dir .emconr-receipts --markdown`
+(forwarding `fail_fast`, `intoto`, `sarif_output`, `junit_output`, and
+`strict_unused` when set), and appends the summary table to
 `$GITHUB_STEP_SUMMARY` on the selected `x64` or `arm64` self-hosted runner.
 
 For public repositories under another owner once release binaries are

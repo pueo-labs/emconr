@@ -38,6 +38,26 @@ on:
         required: false
         type: boolean
         default: false
+      lint:
+        description: Run emconr lint --strict before emconr check
+        required: false
+        type: boolean
+        default: false
+      jobs:
+        description: Bounded worker thread count for emconr check (-j)
+        required: false
+        type: string
+        default: "1"
+      fail_fast:
+        description: Stop remaining scenarios after first non-zero check result
+        required: false
+        type: boolean
+        default: false
+      junit_output:
+        description: Optional path to write JUnit XML output
+        required: false
+        type: string
+        default: ""
 
 jobs:
   emconr-check:
@@ -73,18 +93,35 @@ jobs:
           INPUT_INTOTO: ${{ inputs.intoto }}
           INPUT_SARIF_OUTPUT: ${{ inputs.sarif_output }}
           INPUT_STRICT_UNUSED: ${{ inputs.strict_unused }}
+          INPUT_LINT: ${{ inputs.lint }}
+          INPUT_JOBS: ${{ inputs.jobs }}
+          INPUT_FAIL_FAST: ${{ inputs.fail_fast }}
+          INPUT_JUNIT_OUTPUT: ${{ inputs.junit_output }}
         run: |
           EMCONR="$GITHUB_WORKSPACE/emconr-src/target/release/emconr"
+          if ! printf '%s' "$INPUT_JOBS" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "invalid jobs input: $INPUT_JOBS" >&2
+            exit 3
+          fi
+          if [ "$INPUT_LINT" = "true" ]; then
+            "$EMCONR" lint --strict "$INPUT_MANIFEST"
+          fi
           mkdir -p .emconr-receipts
-          ARGS=(check --receipt-dir .emconr-receipts)
+          ARGS=(check -j "$INPUT_JOBS" --receipt-dir .emconr-receipts)
           if [ "$INPUT_INTOTO" = "true" ]; then
             ARGS+=(--intoto)
           fi
           if [ -n "$INPUT_SARIF_OUTPUT" ]; then
             ARGS+=(--sarif "$INPUT_SARIF_OUTPUT")
           fi
+          if [ -n "$INPUT_JUNIT_OUTPUT" ]; then
+            ARGS+=(--junit "$INPUT_JUNIT_OUTPUT")
+          fi
           if [ "$INPUT_STRICT_UNUSED" = "true" ]; then
             ARGS+=(--strict-unused)
+          fi
+          if [ "$INPUT_FAIL_FAST" = "true" ]; then
+            ARGS+=(--fail-fast)
           fi
           if [ "$INPUT_POST_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             ARGS+=(--markdown)
