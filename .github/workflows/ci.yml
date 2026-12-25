@@ -44,6 +44,14 @@ jobs:
           cargo clippy --version
           cargo deny --version || true
 
+      - name: Ensure musl target is installed
+        run: |
+          if [ "$(uname -m)" = "aarch64" ]; then
+            rustup target add aarch64-unknown-linux-musl
+          else
+            rustup target add x86_64-unknown-linux-musl
+          fi
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

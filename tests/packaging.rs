@@ -69,6 +69,12 @@ fn all_workflows_use_self_hosted_runners_and_never_cancel_in_progress() {
             "reusable-check.yml missing input {key}"
         );
     }
+
+    let ci_wf = fs::read_to_string(wf_dir.join("ci.yml")).expect("read ci.yml");
+    assert!(
+        ci_wf.contains("x86_64-unknown-linux-musl") && ci_wf.contains("aarch64-unknown-linux-musl"),
+        "ci.yml must ensure musl targets on both x64 and arm64 runners"
+    );
 }
 
 #[test]
