@@ -54,11 +54,12 @@ From the portfolio audit in issue `#5`, `blisspixel/noter` is recommended as
 the first adopter (backing the audit half of `blisspixel/noter#153`), followed
 by `blisspixel/fitr`.
 
-## Same-owner private CI reusable workflow
+## Public reusable CI workflow
 
-While `emconr` is private, GitHub allows sharing workflows only within the
-same repository owner [90], and private repositories run on self-hosted
-runners only. Call `.github/workflows/reusable-check.yml`:
+Because `pueo-labs/emconr` is public, external repositories can call
+`.github/workflows/reusable-check.yml` directly (pinned by commit SHA or tag)
+[90]. Call it on `ubuntu-24.04` (`arch: x64`) or `ubuntu-24.04-arm`
+(`arch: arm64`):
 
 ```yaml
 name: emconr
@@ -88,11 +89,12 @@ The reusable workflow builds `emconr`, optionally runs `emconr lint --strict`
 (`lint: true`), runs `emconr check -j <jobs> --receipt-dir .emconr-receipts --markdown`
 (forwarding `fail_fast`, `intoto`, `sarif_output`, `junit_output`, and
 `strict_unused` when set), and appends the summary table to
-`$GITHUB_STEP_SUMMARY` on the selected `x64` or `arm64` self-hosted runner.
+`$GITHUB_STEP_SUMMARY` on the selected `ubuntu-24.04` (`x64`) or
+`ubuntu-24.04-arm` (`arm64`) runner.
 
-For public repositories under another owner once release binaries are
-published (Milestone 11), pin the static binary download by SHA-256 checksum
-instead of calling a private reusable workflow [90] [91]:
+Alternatively, once release binaries are published (Milestone 11), workflows can
+pin the static binary download by SHA-256 checksum instead of building from
+source [90] [91]:
 
 ```yaml
       - name: Download pinned emconr binary

@@ -19,10 +19,10 @@ basename-only `caller_module` attribution, the false-silent, hardening, and
 ecosystem adoption corpora (including static musl DNS checks), independent
 workflow acceptance with path witnesses and server-coverage guards, soak
 `--summary-interval` summaries, a read-only-by-default stdio MCP server, and
-native Linux x86_64/ARM64 self-hosted CI, reusable check workflow, static musl
-release workflow, and AUR packaging files are implemented. Optional
-namespace+smoltcp sink and first published release remain pending. Do not
-describe unbuilt features as working.
+native Linux x86_64/ARM64 GitHub-hosted CI (`ubuntu-24.04` / `ubuntu-24.04-arm`),
+reusable check workflow, static musl release workflow, and AUR packaging files are
+implemented. Optional namespace+smoltcp sink and first published release remain
+pending. Do not describe unbuilt features as working.
 
 ## Layout and seams (planned)
 

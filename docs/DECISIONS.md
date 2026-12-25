@@ -221,3 +221,12 @@ saying so. Bracketed numbers point to [references.md](references.md).
     dropping them, and `Inconclusive` receipts/reports list every unhealthy
     `coverage` field (`coverage: incomplete (...)` and `limits`) rather than
     reporting raw `coverage.seccomp`.
+30. **Public repository on GitHub-hosted Ubuntu 24.04 runners.** Supersedes
+    Decision 16 now that `pueo-labs/emconr` is public: CI, reusable check, and
+    static musl release workflows run exclusively on GitHub-hosted
+    `ubuntu-24.04` (`x86_64`) and `ubuntu-24.04-arm` (`aarch64`) runners [68]
+    with no `self-hosted` runners on the public repository. Running directly on
+    `ubuntu-24.04` also continuously verifies unprivileged `seccomp` and
+    in-supervisor `sink` compatibility under Ubuntu 24.04 AppArmor defaults [12]
+    [13], and lets public repositories reuse `.github/workflows/reusable-check.yml`
+    directly alongside digest-pinned release downloads [90] [91].

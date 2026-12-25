@@ -44,10 +44,12 @@ receipt, needs no root, and nothing leaves the machine.
   `lint_manifest` in the read-only-by-default stdio MCP server
   (`emconr mcp [--allow-run]`), and IPv4-only fallback in the DNS responder and
   TCP sink.
-- Self-hosted CI runs natively on Linux x86_64 and ARM64.
-- Reusable self-hosted CI workflow (`.github/workflows/reusable-check.yml`),
-  static musl release pipeline (`.github/workflows/release.yml`), and AUR
-  packaging files (`packaging/aur/`) are written.
+- GitHub-hosted CI runs natively on Ubuntu 24.04 Linux x86_64 and ARM64
+  (`ubuntu-24.04` and `ubuntu-24.04-arm`, including static musl resolver
+  tests).
+- Reusable public CI workflow (`.github/workflows/reusable-check.yml`), static
+  musl release pipeline (`.github/workflows/release.yml`), and AUR packaging
+  files (`packaging/aur/`) are written.
 - Optional namespace+smoltcp sink remains deferred. No release tag has been
   published yet.
 
@@ -62,9 +64,10 @@ README status in the same change.
 - [x] JSON Schema files for both formats, with valid and invalid examples.
 
 ### 1. `emconr doctor`
-- [x] Cargo project, CI (fmt, clippy, test, deny) on the self-hosted Linux
-      runners while the repository is private, with a separately scheduled
-      GitHub-hosted Ubuntu compatibility check once the repository is public.
+- [x] Cargo project, CI (fmt, clippy, test, deny) running natively on
+      GitHub-hosted `ubuntu-24.04` (`x64`) and `ubuntu-24.04-arm` (`arm64`)
+      runners [68] (originally self-hosted while private; Decision 30 supersedes
+      Decision 16 now that the repository is public).
 - [x] Report kernel version, seccomp availability, user notification
       support, `pidfd_getfd`, Yama mode, user namespace and TUN availability,
       and the Ubuntu AppArmor restriction.
