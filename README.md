@@ -19,10 +19,10 @@ declare. Nothing leaves the machine. No root. One static binary.
 > corpora (including static musl DNS resolution), independent workflow acceptance
 > with path witnesses and server-coverage guards, incomplete-coverage diagnostics,
 > soak `--summary-interval` summaries, and a read-only-by-default stdio MCP server are
-> implemented. Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners.
-> Reusable self-hosted CI, static musl release workflow, and AUR packaging files
-> are ready; the optional namespace+smoltcp sink remains deferred. No release
-> tag has been published yet.
+> implemented. Multi-arch CI runs on GitHub-hosted Ubuntu 24.04 Linux x86_64 and
+> ARM64 runners. Reusable CI, static musl release workflow, and AUR packaging files
+> are ready; the optional namespace+smoltcp sink remains deferred. No release tag has
+> been published yet.
 
 Recorded session against synthetic documentation targets (binary path
 shortened to `./emconr`):

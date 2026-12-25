@@ -61,7 +61,7 @@ on:
 
 jobs:
   emconr-check:
-    runs-on: ${{ inputs.arch == 'arm64' && fromJSON('["self-hosted", "Linux", "ARM64", "pueo-linux-arm64"]') || fromJSON('["self-hosted", "Linux", "X64", "pueo-linux"]') }}
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
       - name: Checkout caller repository
         uses: actions/checkout@v7
@@ -75,11 +75,8 @@ jobs:
           ref: ${{ inputs.emconr_ref }}
           path: emconr-src
 
-      - name: Locate toolchain
-        run: |
-          if [ -d "$HOME/.cargo/bin" ]; then
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Build emconr
         working-directory: emconr-src

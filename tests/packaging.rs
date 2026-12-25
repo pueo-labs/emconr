@@ -19,7 +19,7 @@ fn aur_packaging_matches_cargo_version_and_license() {
 }
 
 #[test]
-fn all_workflows_use_self_hosted_runners_and_never_cancel_in_progress() {
+fn all_workflows_use_hosted_runners_and_never_cancel_in_progress() {
     let wf_dir = Path::new(".github/workflows");
     let mut count = 0usize;
     for entry in fs::read_dir(wf_dir).expect("read .github/workflows") {
@@ -35,16 +35,14 @@ fn all_workflows_use_self_hosted_runners_and_never_cancel_in_progress() {
             "{} must never set cancel-in-progress: true",
             path.display()
         );
-        for hosted in ["ubuntu-latest", "macos-latest", "windows-latest"] {
-            assert!(
-                !text.contains(hosted),
-                "{} must not use hosted runner {hosted}",
-                path.display()
-            );
-        }
         assert!(
-            text.contains("self-hosted"),
-            "{} must run on self-hosted runners",
+            !text.contains("self-hosted"),
+            "{} must never use self-hosted runners on a public repository",
+            path.display()
+        );
+        assert!(
+            text.contains("ubuntu-24.04"),
+            "{} must use GitHub-hosted ubuntu-24.04 runners",
             path.display()
         );
     }
