@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,105 @@ pub fn diff_receipts(old: &Receipt, new: &Receipt) -> ReceiptDiff {
         vanished,
         unchanged,
         verdict_changed: old.verdict != new.verdict,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioDiffEntry {
+    pub scenario: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<ReceiptDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_verdict: Option<Verdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_verdict: Option<Verdict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryDiff {
+    pub entries: Vec<ScenarioDiffEntry>,
+    pub added_scenarios: Vec<String>,
+    pub removed_scenarios: Vec<String>,
+}
+
+impl DirectoryDiff {
+    /// Exits 1 if any shared scenario regressed or added destinations, or if
+    /// any newly added scenario ended `undeclared_egress` or `inconclusive`.
+    pub fn exit_code(&self) -> i32 {
+        for entry in &self.entries {
+            if let Some(ref d) = entry.diff
+                && d.exit_code() != 0
+            {
+                return 1;
+            }
+            if entry.status == "added_scenario"
+                && matches!(
+                    entry.new_verdict,
+                    Some(Verdict::UndeclaredEgress | Verdict::Inconclusive)
+                )
+            {
+                return 1;
+            }
+        }
+        0
+    }
+}
+
+/// Compares matched scenario receipts across two directory snapshots.
+pub fn diff_receipt_maps(
+    old: &BTreeMap<String, Receipt>,
+    new: &BTreeMap<String, Receipt>,
+) -> DirectoryDiff {
+    let mut all_names = BTreeSet::new();
+    all_names.extend(old.keys().cloned());
+    all_names.extend(new.keys().cloned());
+
+    let mut entries = Vec::new();
+    let mut added_scenarios = Vec::new();
+    let mut removed_scenarios = Vec::new();
+
+    for name in all_names {
+        match (old.get(&name), new.get(&name)) {
+            (Some(o), Some(n)) => {
+                let d = diff_receipts(o, n);
+                let unchanged = d.added.is_empty() && d.vanished.is_empty() && !d.verdict_changed;
+                entries.push(ScenarioDiffEntry {
+                    scenario: name,
+                    status: if unchanged { "unchanged" } else { "changed" }.to_string(),
+                    diff: Some(d),
+                    old_verdict: None,
+                    new_verdict: None,
+                });
+            }
+            (None, Some(n)) => {
+                added_scenarios.push(name.clone());
+                entries.push(ScenarioDiffEntry {
+                    scenario: name,
+                    status: "added_scenario".to_string(),
+                    diff: None,
+                    old_verdict: None,
+                    new_verdict: Some(n.verdict),
+                });
+            }
+            (Some(o), None) => {
+                removed_scenarios.push(name.clone());
+                entries.push(ScenarioDiffEntry {
+                    scenario: name,
+                    status: "removed_scenario".to_string(),
+                    diff: None,
+                    old_verdict: Some(o.verdict),
+                    new_verdict: None,
+                });
+            }
+            (None, None) => {}
+        }
+    }
+
+    DirectoryDiff {
+        entries,
+        added_scenarios,
+        removed_scenarios,
     }
 }
 
@@ -220,11 +319,13 @@ mod tests {
         let d_same = diff_receipts(&old, &same);
         assert!(d_same.added.is_empty());
         assert!(d_same.vanished.is_empty());
+        assert!(!d_same.verdict_changed);
         assert_eq!(d_same.exit_code(), 0);
 
         let vanished = blank_receipt(Verdict::Silent, vec![]);
         let d_van = diff_receipts(&old, &vanished);
         assert_eq!(d_van.vanished, vec!["dns:old.example.org"]);
+        assert!(d_van.verdict_changed);
         assert_eq!(d_van.exit_code(), 0);
 
         let added = blank_receipt(
@@ -233,9 +334,81 @@ mod tests {
         );
         let d_add = diff_receipts(&old, &added);
         assert_eq!(d_add.added, vec!["dns:new.example.org"]);
+        assert!(d_add.verdict_changed);
         assert_eq!(d_add.exit_code(), 1);
 
         let inc = blank_receipt(Verdict::Inconclusive, vec![]);
         assert_eq!(diff_receipts(&old, &inc).exit_code(), 1);
+
+        let mut lit_ev = dns_ev("ignored");
+        lit_ev.kind = EventKind::Egress;
+        lit_ev.proto = Some("tcp".to_string());
+        lit_ev.dns_name = None;
+        lit_ev.dst = Some(DstAddr {
+            ip: "203.0.113.5".to_string(),
+            port: 443,
+        });
+        let lit_r = blank_receipt(Verdict::UndeclaredEgress, vec![lit_ev]);
+        let d_lit = diff_receipts(&vanished, &lit_r);
+        assert_eq!(d_lit.added, vec!["ip:tcp:203.0.113.5:443"]);
+    }
+
+    #[test]
+    fn diffs_directory_receipt_maps_across_added_removed_and_changed() {
+        let mut old = BTreeMap::new();
+        old.insert(
+            "unchanged".to_string(),
+            blank_receipt(Verdict::Silent, vec![]),
+        );
+        old.insert(
+            "verdict-only".to_string(),
+            blank_receipt(Verdict::Silent, vec![]),
+        );
+        old.insert(
+            "pruned".to_string(),
+            blank_receipt(Verdict::MatchesDeclared, vec![dns_ev("old.example.org")]),
+        );
+        old.insert(
+            "removed".to_string(),
+            blank_receipt(Verdict::Silent, vec![]),
+        );
+
+        let mut new = BTreeMap::new();
+        new.insert(
+            "unchanged".to_string(),
+            blank_receipt(Verdict::Silent, vec![]),
+        );
+        new.insert(
+            "verdict-only".to_string(),
+            blank_receipt(Verdict::MatchesDeclared, vec![]),
+        );
+        new.insert("pruned".to_string(), blank_receipt(Verdict::Silent, vec![]));
+        new.insert(
+            "added-ok".to_string(),
+            blank_receipt(Verdict::Silent, vec![]),
+        );
+
+        let dir_diff = diff_receipt_maps(&old, &new);
+        assert_eq!(dir_diff.added_scenarios, vec!["added-ok"]);
+        assert_eq!(dir_diff.removed_scenarios, vec!["removed"]);
+        let by_name: BTreeMap<_, _> = dir_diff
+            .entries
+            .iter()
+            .map(|e| (e.scenario.as_str(), e.status.as_str()))
+            .collect();
+        assert_eq!(by_name["unchanged"], "unchanged");
+        assert_eq!(by_name["verdict-only"], "changed");
+        assert_eq!(by_name["pruned"], "changed");
+        assert_eq!(by_name["added-ok"], "added_scenario");
+        assert_eq!(by_name["removed"], "removed_scenario");
+        assert_eq!(dir_diff.exit_code(), 0);
+
+        let mut new_bad = new.clone();
+        new_bad.insert(
+            "added-bad".to_string(),
+            blank_receipt(Verdict::UndeclaredEgress, vec![dns_ev("bad.example.org")]),
+        );
+        let dir_diff_bad = diff_receipt_maps(&old, &new_bad);
+        assert_eq!(dir_diff_bad.exit_code(), 1);
     }
 }

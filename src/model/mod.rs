@@ -1,13 +1,15 @@
 pub mod diff;
 pub mod event;
+pub mod lint;
 pub mod manifest;
 pub mod receipt;
 pub mod record;
 pub mod verdict;
 pub mod verify;
 
-pub use diff::{ReceiptDiff, diff_receipts};
+pub use diff::{DirectoryDiff, ReceiptDiff, ScenarioDiffEntry, diff_receipt_maps, diff_receipts};
 pub use event::{DstAddr, Event, EventAction, EventKind, FakeIpMapping};
+pub use lint::{LintFinding, LintReport, LintSeverity, lint_manifest};
 pub use manifest::{
     AllowRule, Cidr, DefaultsConfig, Expect, LoopbackPolicy, Manifest, ManifestError, Proto,
     RunMode, Scenario, SubjectConfig, UnixPolicy, WorkflowExpect, parse_duration,
@@ -17,7 +19,9 @@ pub use receipt::{
     InTotoSubject, ManifestInfo, RECEIPT_SCHEMA_V1, Receipt, RunInfo, SubjectInfo, SummaryInfo,
     ToolInfo, sha256_bytes, sha256_file,
 };
-pub use record::{format_allow_blocks_from_receipt, generate_starter_manifest};
+pub use record::{
+    format_allow_blocks_from_receipt, format_delta_allow_blocks, generate_starter_manifest,
+};
 pub use verdict::{
     Coverage, PathExercised, ProcessCoverage, Verdict, VerdictEvaluation, WorkflowObservations,
     WorkflowResult, WorkflowStatus, combined_exit_code, evaluate_verdict, evaluate_workflow,

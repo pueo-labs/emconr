@@ -9,9 +9,11 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::model::{Manifest, diff_receipts, sha256_file, verify_receipt};
+use crate::model::{
+    Manifest, diff_receipt_maps, diff_receipts, lint_manifest, sha256_file, verify_receipt,
+};
 use crate::report::format_explain_event;
-use crate::runner::{load_receipt_file, run_named_scenario};
+use crate::runner::{load_receipt_file, load_receipt_map_from_dir, run_named_scenario};
 use crate::supervise::doctor::run_doctor;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -228,7 +230,7 @@ fn list_tools(allow_run: bool) -> Vec<Value> {
         }),
         json!({
             "name": "diff_receipts",
-            "description": "Compare canonical destinations between two local receipt JSON files.",
+            "description": "Compare canonical destinations between two local receipt JSON files or two receipt directories.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -236,6 +238,19 @@ fn list_tools(allow_run: bool) -> Vec<Value> {
                 "properties": {
                     "old_path": { "type": "string" },
                     "new_path": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "lint_manifest",
+            "description": "Run static policy hygiene checks on an EGRESS.toml manifest and optionally flag unused rules against a receipt directory.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "receipt_dir": { "type": "string" }
                 }
             }
         }),
@@ -368,15 +383,63 @@ fn handle_tools_call(id: Value, params: &Value, allow_run: bool) -> Value {
                     "invalid params: 'old_path' and 'new_path' must be non-empty strings",
                 );
             };
-            let result = load_receipt_file(Path::new(old_path)).and_then(|old| {
-                load_receipt_file(Path::new(new_path)).map(|new| diff_receipts(&old, &new))
-            });
-            match result {
-                Ok(diff) => match serde_json::to_string_pretty(&diff) {
-                    Ok(text) => rpc_result(id, tool_text(text, false)),
-                    Err(e) => rpc_result(id, tool_text(format!("serialization error: {e}"), true)),
-                },
+            let op = Path::new(old_path);
+            let np = Path::new(new_path);
+            let serialized = match (op.is_dir(), np.is_dir()) {
+                (true, true) => load_receipt_map_from_dir(op).and_then(|old_m| {
+                    load_receipt_map_from_dir(np).and_then(|new_m| {
+                        serde_json::to_string_pretty(&diff_receipt_maps(&old_m, &new_m))
+                            .map_err(|e| format!("serialization error: {e}"))
+                    })
+                }),
+                (false, false) => load_receipt_file(op).and_then(|old| {
+                    load_receipt_file(np).and_then(|new| {
+                        serde_json::to_string_pretty(&diff_receipts(&old, &new))
+                            .map_err(|e| format!("serialization error: {e}"))
+                    })
+                }),
+                _ => Err("cannot diff a directory against a single file".to_string()),
+            };
+            match serialized {
+                Ok(text) => rpc_result(id, tool_text(text, false)),
                 Err(err) => rpc_result(id, tool_text(err, true)),
+            }
+        }
+        "lint_manifest" => {
+            let Some(path) = non_empty_str(&args, "path") else {
+                return rpc_error(
+                    id,
+                    -32602,
+                    "invalid params: 'path' must be a non-empty string",
+                );
+            };
+            let receipt_dir = match optional_non_empty_str(&args, "receipt_dir") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, -32602, &msg),
+            };
+            let (manifest, _raw) = match Manifest::from_file(Path::new(path)) {
+                Ok(pair) => pair,
+                Err(e) => return rpc_result(id, tool_text(e.to_string(), true)),
+            };
+            let receipts = match receipt_dir {
+                Some(dir) => match load_receipt_map_from_dir(Path::new(dir)) {
+                    Ok(map) => map.into_values().collect::<Vec<_>>(),
+                    Err(e) => return rpc_result(id, tool_text(e, true)),
+                },
+                None => Vec::new(),
+            };
+            let strict_error = manifest.validate(true).err().map(|e| e.to_string());
+            let lint_report = lint_manifest(&manifest, &receipts);
+            let payload = json!({
+                "path": path,
+                "valid_syntax": true,
+                "strict_valid": strict_error.is_none(),
+                "strict_error": strict_error,
+                "report": lint_report,
+            });
+            match serde_json::to_string_pretty(&payload) {
+                Ok(text) => rpc_result(id, tool_text(text, false)),
+                Err(e) => rpc_result(id, tool_text(format!("serialization error: {e}"), true)),
             }
         }
         "verify_receipt" => {

@@ -76,8 +76,13 @@ separate decision, and `emconr explain` highlights D-Bus hints when observed.
 ### io_uring and other paths
 
 io_uring bypasses syscall-based monitoring [11]; emconr blocks its setup
-[5]. TCP Fast Open sends data with `sendto` on an unconnected socket, which
-the filter sees. Raw sockets need `CAP_NET_RAW`, which an unprivileged run
+[5]. TCP Fast Open sends data with `sendto`, `sendmsg`, or `sendmmsg` on an
+unconnected `SOCK_STREAM` socket: the filter traps all three, and the
+supervisor captures TLS SNI or HTTP `Host`/authority up to 16 KiB while
+refusing non-local sends (`ECONNREFUSED`). Passive stream parsing also captures
+HTTP proxy absolute-URI targets and unencrypted HTTP/2 (`h2c`, RFC 9113 [97] /
+RFC 7541 [98]) `:authority` pseudo-headers without injecting server responses.
+Raw sockets need `CAP_NET_RAW`, which an unprivileged run
 does not have, and nonzero-port non-loopback UDP/RAW `bind` calls are refused
 as `non_loopback_listen`. Netlink (`AF_NETLINK`) continues for interface
 enumeration, whereas exotic socket domains (`AF_VSOCK`, `AF_PACKET`, etc.) are
@@ -87,7 +92,9 @@ observed host must match allowed rules to satisfy `matches_declared`. Scatter/ga
 writes read up to 1024 `iovec` descriptors in bulk via `process_vm_readv` [4].
 Descriptors inherited from the parent are closed or marked `FD_CLOEXEC` via
 `close_range(2)` [95] (with `3..max_fd` fallback): emconr starts the subject
-with only standard input, output, and error.
+with only standard input, output, and error. CI marker stripping removes
+common runner variables including `CI`, `GITHUB_ACTIONS`, `GITEA_ACTIONS`,
+`WOODPECKER_CI`, `SEMAPHORE`, and `APPVEYOR` by default [80].
 
 ### Architecture tricks
 

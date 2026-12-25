@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::model::{DstAddr, Event, EventAction, EventKind, manifest::normalize_ip};
 
 use super::dns_responder::{SharedEventLog, insert_loopback_client};
-use super::parse::{parse_http_host, parse_tls_sni};
+use super::parse::extract_stream_hosts;
 
 #[derive(Debug, Clone)]
 pub struct SinkConnMeta {
@@ -221,11 +221,8 @@ fn handle_sink_stream(
             Ok(n) => {
                 let cap = 16_384 - collected.len();
                 collected.extend_from_slice(&chunk[..n.min(cap)]);
-                if sni.is_none() {
-                    sni = parse_tls_sni(&collected);
-                }
-                if http_host.is_none() && sni.is_none() {
-                    http_host = parse_http_host(&collected);
+                if sni.is_none() && http_host.is_none() {
+                    (sni, http_host) = extract_stream_hosts(&collected);
                 }
                 if sni.is_some() || http_host.is_some() {
                     break;

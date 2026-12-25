@@ -24,6 +24,36 @@ pub fn load_receipt_file(path: &Path) -> Result<Receipt, String> {
     }
 }
 
+/// Loads every `*.json` receipt (or in-toto Statement) inside `dir`, keyed by
+/// filename stem in sorted order.
+pub fn load_receipt_map_from_dir(dir: &Path) -> Result<BTreeMap<String, Receipt>, String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    let mut out = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed reading entry in {}: {e}", dir.display()))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("invalid receipt filename: {}", path.display()))?
+            .to_string();
+        let receipt = load_receipt_file(&path)?;
+        out.insert(stem, receipt);
+    }
+    Ok(out)
+}
+
 /// Runs `cfg` under the supervisor and builds a complete receipt v1 with
 /// independent network observation and workflow acceptance results.
 #[allow(clippy::too_many_arguments)]

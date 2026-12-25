@@ -2,20 +2,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
 use emconr::mcp::serve_stdio;
 use emconr::model::{
-    Expect, Manifest, ManifestInfo, RunMode, Verdict, combined_exit_code, diff_receipts,
-    generate_starter_manifest, parse_duration, sha256_bytes, sha256_file, verify_receipt,
+    Expect, Manifest, ManifestInfo, Receipt, RunMode, Scenario, Verdict, combined_exit_code,
+    diff_receipt_maps, diff_receipts, format_delta_allow_blocks, generate_starter_manifest,
+    lint_manifest, parse_duration, sha256_bytes, sha256_file, verify_receipt,
 };
 use emconr::report::{
     format_check_junit, format_check_markdown, format_check_sarif, format_diff_markdown,
-    format_diff_text, format_doctor_text, format_explain_event, format_receipt_text,
-    format_unused_rules_markdown, format_unused_rules_text, format_verify_text, should_use_color,
+    format_diff_text, format_dir_diff_markdown, format_dir_diff_text, format_doctor_text,
+    format_explain_event, format_lint_text, format_receipt_text, format_unused_rules_markdown,
+    format_unused_rules_text, format_verify_text, should_use_color,
 };
-use emconr::runner::{execute_and_build_receipt, load_receipt_file};
+use emconr::runner::{execute_and_build_receipt, load_receipt_file, load_receipt_map_from_dir};
 use emconr::supervise::{
     DnsMode, RunConfig, canary::run_internal_canary_child, doctor::run_doctor,
 };
@@ -112,10 +118,25 @@ enum Commands {
         junit: Option<PathBuf>,
         #[arg(long)]
         strict_unused: bool,
+        #[arg(short = 'j', long, default_value_t = 1)]
+        jobs: usize,
+        #[arg(long)]
+        fail_fast: bool,
         #[arg(long)]
         keep_argv: bool,
         #[arg(long)]
         keep_ci_env: bool,
+    },
+    /// Statically lint EGRESS.toml for overly broad, shadowed, or risky rules
+    Lint {
+        #[arg(default_value = "EGRESS.toml")]
+        manifest: PathBuf,
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        receipt_dir: Option<PathBuf>,
     },
     /// Inspect kernel, seccomp, pidfd_getfd, userns, and run canary self-test
     Doctor {
@@ -136,6 +157,8 @@ enum Commands {
     Record {
         #[arg(short, long)]
         output: Option<PathBuf>,
+        #[arg(long)]
+        merge: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "sink")]
         mode: ModeArg,
         #[arg(long, default_value = "60s")]
@@ -191,6 +214,7 @@ fn main() -> ExitCode {
         Commands::Demo { json } => cmd_demo(json),
         Commands::Record {
             output,
+            merge,
             mode,
             duration,
             name,
@@ -200,6 +224,7 @@ fn main() -> ExitCode {
             cmd,
         } => cmd_record(RecordArgs {
             output,
+            merge,
             mode: mode.into(),
             duration,
             name,
@@ -208,6 +233,12 @@ fn main() -> ExitCode {
             overwrite,
             cmd,
         }),
+        Commands::Lint {
+            manifest,
+            strict,
+            json,
+            receipt_dir,
+        } => cmd_lint(&manifest, strict, json, receipt_dir.as_deref()),
         Commands::Diff {
             old_receipt,
             new_receipt,
@@ -268,6 +299,8 @@ fn main() -> ExitCode {
             sarif,
             junit,
             strict_unused,
+            jobs,
+            fail_fast,
             keep_argv,
             keep_ci_env,
         } => cmd_check(CheckArgs {
@@ -280,6 +313,8 @@ fn main() -> ExitCode {
             sarif: sarif.as_deref(),
             junit: junit.as_deref(),
             strict_unused,
+            jobs,
+            fail_fast,
             keep_argv,
             keep_ci_env,
         }),
@@ -304,6 +339,7 @@ struct RunArgs {
 
 struct RecordArgs {
     output: Option<PathBuf>,
+    merge: Option<PathBuf>,
     mode: RunMode,
     duration: String,
     name: Option<String>,
@@ -350,6 +386,49 @@ fn cmd_explain(path: &Path, event_seq: Option<u64>) -> i32 {
 }
 
 fn cmd_diff(old_path: &Path, new_path: &Path, json: bool, markdown: bool) -> i32 {
+    match (old_path.is_dir(), new_path.is_dir()) {
+        (true, true) => {
+            let old_map = match load_receipt_map_from_dir(old_path) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("emconr: {e}");
+                    return 3;
+                }
+            };
+            let new_map = match load_receipt_map_from_dir(new_path) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("emconr: {e}");
+                    return 3;
+                }
+            };
+            let diff = diff_receipt_maps(&old_map, &new_map);
+            if json {
+                match serde_json::to_string_pretty(&diff) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("emconr: failed to serialize diff: {e}");
+                        return 2;
+                    }
+                }
+            } else if markdown {
+                print!("{}", format_dir_diff_markdown(&diff));
+            } else {
+                print!("{}", format_dir_diff_text(&diff));
+            }
+            return diff.exit_code();
+        }
+        (true, false) | (false, true) => {
+            eprintln!(
+                "emconr: cannot diff a directory against a single file ({}, {})",
+                old_path.display(),
+                new_path.display()
+            );
+            return 3;
+        }
+        (false, false) => {}
+    }
+
     let old = match load_receipt_file(old_path) {
         Ok(r) => r,
         Err(e) => {
@@ -381,6 +460,57 @@ fn cmd_diff(old_path: &Path, new_path: &Path, json: bool, markdown: bool) -> i32
     diff.exit_code()
 }
 
+fn cmd_lint(manifest_path: &Path, strict: bool, json: bool, receipt_dir: Option<&Path>) -> i32 {
+    let (manifest, _raw) = match Manifest::from_file(manifest_path) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("emconr: {e}");
+            return 3;
+        }
+    };
+    if let Err(e) = manifest.validate(true) {
+        eprintln!("emconr: {e}");
+        return 3;
+    }
+    let receipts = match receipt_dir {
+        Some(dir) => match load_receipt_map_from_dir(dir) {
+            Ok(map) => map.into_values().collect::<Vec<_>>(),
+            Err(e) => {
+                eprintln!("emconr: {e}");
+                return 3;
+            }
+        },
+        None => Vec::new(),
+    };
+    let report = lint_manifest(&manifest, &receipts);
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("emconr: failed to serialize lint report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        print!("{}", format_lint_text(&report));
+    }
+    if report.errors > 0 || (strict && report.warnings > 0) {
+        1
+    } else {
+        0
+    }
+}
+
+fn paths_refer_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
 fn cmd_record(args: RecordArgs) -> i32 {
     if let Some(ref out_path) = args.output
         && out_path.exists()
@@ -392,6 +522,30 @@ fn cmd_record(args: RecordArgs) -> i32 {
         );
         return 3;
     }
+    let existing_merge = match args.merge {
+        Some(ref merge_path) => {
+            let (m, raw_bytes) = match Manifest::from_file(merge_path) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    eprintln!("emconr: {e}");
+                    return 3;
+                }
+            };
+            if let Err(e) = m.validate(false) {
+                eprintln!("emconr: {e}");
+                return 3;
+            }
+            let raw_str = match String::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("emconr: {} is not valid UTF-8: {e}", merge_path.display());
+                    return 3;
+                }
+            };
+            Some((merge_path.clone(), m, raw_str))
+        }
+        None => None,
+    };
     let duration = match parse_duration(&args.duration) {
         Ok(d) => d,
         Err(e) => {
@@ -445,6 +599,67 @@ fn cmd_record(args: RecordArgs) -> i32 {
         );
         return 2;
     }
+
+    if let Some((merge_path, existing_manifest, existing_raw)) = existing_merge {
+        let delta_blocks = format_delta_allow_blocks(&receipt, &existing_manifest);
+        match args.output {
+            Some(ref out_path) if paths_refer_same_file(out_path, &merge_path) => {
+                if delta_blocks.is_empty() {
+                    eprintln!(
+                        "emconr: no new destinations to add to {}",
+                        out_path.display()
+                    );
+                    return 0;
+                }
+                let trimmed = existing_raw.trim_end();
+                let mut combined = String::with_capacity(trimmed.len() + 256);
+                if !trimmed.is_empty() {
+                    combined.push_str(trimmed);
+                    combined.push_str("\n\n");
+                }
+                combined.push_str(&delta_blocks.join("\n\n"));
+                combined.push('\n');
+                if let Err(e) = Manifest::parse_toml(&combined) {
+                    eprintln!("emconr: internal error merging manifest: {e}");
+                    return 2;
+                }
+                if let Err(e) = std::fs::write(out_path, &combined) {
+                    eprintln!("emconr: failed to write {}: {e}", out_path.display());
+                    return 2;
+                }
+                eprintln!(
+                    "emconr: appended {} allow rule(s) to {}",
+                    delta_blocks.len(),
+                    out_path.display()
+                );
+            }
+            Some(ref out_path) => {
+                let body = if delta_blocks.is_empty() {
+                    "# No new destinations observed.\n".to_string()
+                } else {
+                    format!("{}\n", delta_blocks.join("\n\n"))
+                };
+                if let Err(e) = std::fs::write(out_path, &body) {
+                    eprintln!("emconr: failed to write {}: {e}", out_path.display());
+                    return 2;
+                }
+                eprintln!(
+                    "emconr: wrote {} delta allow rule(s) to {}",
+                    delta_blocks.len(),
+                    out_path.display()
+                );
+            }
+            None => {
+                if delta_blocks.is_empty() {
+                    eprintln!("emconr: no new destinations observed");
+                } else {
+                    println!("{}", delta_blocks.join("\n\n"));
+                }
+            }
+        }
+        return 0;
+    }
+
     let generated = generate_starter_manifest(
         &receipt,
         &subject_name,
@@ -667,11 +882,129 @@ struct CheckArgs<'a> {
     sarif: Option<&'a Path>,
     junit: Option<&'a Path>,
     strict_unused: bool,
+    jobs: usize,
+    fail_fast: bool,
     keep_argv: bool,
     keep_ci_env: bool,
 }
 
+struct PreparedScenario<'a> {
+    scenario: &'a Scenario,
+    mode: RunMode,
+    dur_str: &'a str,
+    duration: std::time::Duration,
+    summary_interval: Option<std::time::Duration>,
+}
+
+fn prepare_scenario<'a>(
+    manifest: &'a Manifest,
+    sc: &'a Scenario,
+) -> Result<PreparedScenario<'a>, String> {
+    let mode = sc.mode.unwrap_or(manifest.defaults.mode);
+    let dur_str = sc
+        .duration
+        .as_deref()
+        .unwrap_or(&manifest.defaults.duration);
+    let duration = parse_duration(dur_str).map_err(|e| format!("scenario '{}': {e}", sc.name))?;
+    let summary_interval = match sc
+        .summary_interval
+        .as_deref()
+        .or(manifest.defaults.summary_interval.as_deref())
+    {
+        Some(s) => Some(parse_duration(s).map_err(|e| format!("scenario '{}': {e}", sc.name))?),
+        None => None,
+    };
+    Ok(PreparedScenario {
+        scenario: sc,
+        mode,
+        dur_str,
+        duration,
+        summary_interval,
+    })
+}
+
+fn execute_prepared_scenario(
+    manifest: &Manifest,
+    manifest_info: &ManifestInfo,
+    prep: &PreparedScenario<'_>,
+    keep_argv: bool,
+    keep_ci_env: bool,
+    force_capture_stdout: bool,
+    quiet_stdout: bool,
+) -> Result<Receipt, String> {
+    let sc = prep.scenario;
+    let capture_stdout = force_capture_stdout
+        || quiet_stdout
+        || sc
+            .workflow
+            .as_ref()
+            .is_some_and(|w| w.witness_stdout.is_some() || w.fallback_stdout.is_some());
+    let cfg = RunConfig {
+        argv: sc.run.clone(),
+        env_overrides: sc.env.clone(),
+        keep_ci_env,
+        duration: prep.duration,
+        mode: prep.mode,
+        dns_mode: DnsMode::AnswerInSupervisor,
+        manifest: manifest.clone(),
+        run_canary: true,
+        inject_handler_panic: false,
+        inject_unknown_fd_fault: false,
+        capture_stdout,
+        forward_stdout: !force_capture_stdout && !quiet_stdout,
+        summary_interval: prep.summary_interval,
+    };
+    execute_and_build_receipt(
+        &cfg,
+        Some(sc.name.clone()),
+        Some(manifest_info.clone()),
+        manifest.subject.name.clone(),
+        sc.expect,
+        sc.workflow.as_ref(),
+        keep_argv,
+        prep.dur_str,
+    )
+    .map_err(|e| format!("scenario '{}' failed to execute: {e}", sc.name))
+}
+
+fn record_scenario_output(
+    receipt: Receipt,
+    receipt_dir: Option<&Path>,
+    intoto: bool,
+    quiet_stdout: bool,
+    worst_code: &mut i32,
+    all_receipts: &mut Vec<Receipt>,
+) -> Result<(), String> {
+    if let Some(dir) = receipt_dir {
+        let sc_name = receipt.run.scenario.as_deref().unwrap_or("scenario");
+        let file = dir.join(format!("{sc_name}.json"));
+        let serialized = if intoto {
+            serde_json::to_string_pretty(&receipt.clone().wrap_intoto())
+        } else {
+            serde_json::to_string_pretty(&receipt)
+        }
+        .map_err(|e| format!("failed to serialize receipt for '{sc_name}': {e}"))?;
+        std::fs::write(&file, serialized)
+            .map_err(|e| format!("failed to write {}: {e}", file.display()))?;
+    }
+    let code = combined_exit_code(receipt.verdict, &receipt.workflow);
+    if code == 2 || (code == 1 && *worst_code == 0) {
+        *worst_code = code;
+    }
+    if !quiet_stdout {
+        let sc_name = receipt.run.scenario.as_deref().unwrap_or("-");
+        println!("scenario: {sc_name}");
+        print!("{}", format_receipt_text(&receipt, should_use_color()));
+    }
+    all_receipts.push(receipt);
+    Ok(())
+}
+
 fn cmd_check(args: CheckArgs<'_>) -> i32 {
+    if args.jobs == 0 {
+        eprintln!("emconr: --jobs must be at least 1");
+        return 3;
+    }
     let (manifest, raw) = match Manifest::from_file(args.manifest_path) {
         Ok(pair) => pair,
         Err(e) => {
@@ -710,6 +1043,17 @@ fn cmd_check(args: CheckArgs<'_>) -> i32 {
         None => manifest.scenario.iter().collect(),
     };
 
+    let mut prepared = Vec::with_capacity(selected.len());
+    for sc in &selected {
+        match prepare_scenario(&manifest, sc) {
+            Ok(p) => prepared.push(p),
+            Err(e) => {
+                eprintln!("emconr: {e}");
+                return 3;
+            }
+        }
+    }
+
     let manifest_info = ManifestInfo {
         path: args.manifest_path.to_string_lossy().into_owned(),
         sha256: sha256_bytes(&raw),
@@ -725,116 +1069,131 @@ fn cmd_check(args: CheckArgs<'_>) -> i32 {
     let quiet_stdout = args.json || args.markdown;
     let mut worst_code = 0i32;
     let mut all_receipts = Vec::new();
-    for sc in selected {
-        let mode = sc.mode.unwrap_or(manifest.defaults.mode);
-        let dur_str = sc
-            .duration
-            .as_deref()
-            .unwrap_or(&manifest.defaults.duration);
-        let duration = match parse_duration(dur_str) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("emconr: scenario '{}': {e}", sc.name);
-                return 3;
-            }
-        };
-        let summary_interval = match sc
-            .summary_interval
-            .as_deref()
-            .or(manifest.defaults.summary_interval.as_deref())
-        {
-            Some(s) => match parse_duration(s) {
-                Ok(d) => Some(d),
+
+    if args.jobs <= 1 || prepared.len() <= 1 {
+        for prep in &prepared {
+            let receipt = match execute_prepared_scenario(
+                &manifest,
+                &manifest_info,
+                prep,
+                args.keep_argv,
+                args.keep_ci_env,
+                false,
+                quiet_stdout,
+            ) {
+                Ok(r) => r,
                 Err(e) => {
-                    eprintln!("emconr: scenario '{}': {e}", sc.name);
-                    return 3;
-                }
-            },
-            None => None,
-        };
-        let capture_stdout = quiet_stdout
-            || sc
-                .workflow
-                .as_ref()
-                .is_some_and(|w| w.witness_stdout.is_some() || w.fallback_stdout.is_some());
-        let cfg = RunConfig {
-            argv: sc.run.clone(),
-            env_overrides: sc.env.clone(),
-            keep_ci_env: args.keep_ci_env,
-            duration,
-            mode,
-            dns_mode: DnsMode::AnswerInSupervisor,
-            manifest: manifest.clone(),
-            run_canary: true,
-            inject_handler_panic: false,
-            inject_unknown_fd_fault: false,
-            capture_stdout,
-            forward_stdout: !quiet_stdout,
-            summary_interval,
-        };
-        let receipt = match execute_and_build_receipt(
-            &cfg,
-            Some(sc.name.clone()),
-            Some(manifest_info.clone()),
-            manifest.subject.name.clone(),
-            sc.expect,
-            sc.workflow.as_ref(),
-            args.keep_argv,
-            dur_str,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("emconr: scenario '{}' failed to execute: {e}", sc.name);
-                return 2;
-            }
-        };
-        if let Some(dir) = args.receipt_dir {
-            let file = dir.join(format!("{}.json", sc.name));
-            let serialized = if args.intoto {
-                serde_json::to_string_pretty(&receipt.clone().wrap_intoto())
-            } else {
-                serde_json::to_string_pretty(&receipt)
-            };
-            match serialized {
-                Ok(s) => {
-                    if let Err(e) = std::fs::write(&file, s) {
-                        eprintln!("emconr: failed to write {}: {e}", file.display());
-                        return 2;
-                    }
-                }
-                Err(e) => {
-                    eprintln!("emconr: failed to serialize receipt for '{}': {e}", sc.name);
+                    eprintln!("emconr: {e}");
                     return 2;
                 }
+            };
+            if let Err(e) = record_scenario_output(
+                receipt,
+                args.receipt_dir,
+                args.intoto,
+                quiet_stdout,
+                &mut worst_code,
+                &mut all_receipts,
+            ) {
+                eprintln!("emconr: {e}");
+                return 2;
+            }
+            if args.fail_fast && worst_code != 0 {
+                break;
             }
         }
-        let code = combined_exit_code(receipt.verdict, &receipt.workflow);
-        if code == 2 || (code == 1 && worst_code == 0) {
-            worst_code = code;
+    } else {
+        let workers = args.jobs.min(prepared.len());
+        let cursor = Mutex::new(0usize);
+        let stop = AtomicBool::new(false);
+        let slots: Mutex<Vec<Option<Result<Receipt, String>>>> =
+            Mutex::new(vec![None; prepared.len()]);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        if args.fail_fast && stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let idx = {
+                            let mut guard = cursor.lock().expect("cursor mutex");
+                            if *guard >= prepared.len() {
+                                break;
+                            }
+                            let cur = *guard;
+                            *guard += 1;
+                            cur
+                        };
+                        if args.fail_fast && stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let res = execute_prepared_scenario(
+                            &manifest,
+                            &manifest_info,
+                            &prepared[idx],
+                            args.keep_argv,
+                            args.keep_ci_env,
+                            true,
+                            quiet_stdout,
+                        );
+                        if args.fail_fast {
+                            let failed = match &res {
+                                Ok(r) => combined_exit_code(r.verdict, &r.workflow) != 0,
+                                Err(_) => true,
+                            };
+                            if failed {
+                                stop.store(true, Ordering::Release);
+                            }
+                        }
+                        if let Ok(mut guard) = slots.lock() {
+                            guard[idx] = Some(res);
+                        }
+                    }
+                });
+            }
+        });
+
+        let results = slots.into_inner().expect("slots mutex");
+        for item in results.into_iter().flatten() {
+            let receipt = match item {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("emconr: {e}");
+                    return 2;
+                }
+            };
+            if let Err(e) = record_scenario_output(
+                receipt,
+                args.receipt_dir,
+                args.intoto,
+                quiet_stdout,
+                &mut worst_code,
+                &mut all_receipts,
+            ) {
+                eprintln!("emconr: {e}");
+                return 2;
+            }
         }
-        if !quiet_stdout {
-            println!("scenario: {}", sc.name);
-            print!("{}", format_receipt_text(&receipt, should_use_color()));
-        }
-        all_receipts.push(receipt);
     }
 
-    let unused_allow_rules: Vec<String> = if args.scenario_filter.is_none() {
-        let mut used = BTreeSet::new();
-        for r in &all_receipts {
-            for id in &r.summary.declared_used {
-                used.insert(id.as_str());
+    let unused_allow_rules: Vec<String> =
+        if args.scenario_filter.is_none() && all_receipts.len() == selected.len() {
+            let mut used = BTreeSet::new();
+            for r in &all_receipts {
+                for id in &r.summary.declared_used {
+                    used.insert(id.as_str());
+                }
             }
-        }
-        manifest
-            .allow
-            .iter()
-            .filter(|rule| !used.contains(rule.id.as_str()))
-            .map(|rule| rule.id.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+            manifest
+                .allow
+                .iter()
+                .filter(|rule| !used.contains(rule.id.as_str()))
+                .map(|rule| rule.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
 
     if args.strict_unused && !unused_allow_rules.is_empty() && worst_code == 0 {
         worst_code = 1;

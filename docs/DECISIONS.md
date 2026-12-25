@@ -177,3 +177,32 @@ saying so. Bracketed numbers point to [references.md](references.md).
     adds `--sarif` (OASIS SARIF 2.1.0 [94]), `--junit` XML, and
     `--strict-unused`, and `.github/workflows/reusable-check.yml` exposes
     `arch` (`x64`/`arm64`), `intoto`, `sarif_output`, and `strict_unused`.
+27. **HTTP/2 cleartext (`h2c`), HTTP proxy absolute-URI, and TCP Fast Open
+    (`SOCK_STREAM` `sendto`/`sendmsg`) capture.**
+    The passive stream parser extracts `:authority` pseudo-headers from
+    unencrypted HTTP/2 (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`, RFC 9113 [97])
+    `HEADERS` frames using a hand-written bounds-checked HPACK integer and
+    canonical RFC 7541 Appendix B Huffman decoder [98] without active server
+    responses or external crates, and extracts authority hosts from HTTP/1.x
+    proxy absolute-URI request targets when `Host:` is absent. On non-local
+    `SOCK_STREAM` `sendto`, `sendmsg`, and `sendmmsg` calls (TCP Fast Open),
+    the supervisor inspects up to 16 KiB of payload for TLS SNI or HTTP `Host`
+    and refuses the call (`ECONNREFUSED`) so stream metadata is never dropped.
+    `CI_ENV_MARKERS` adds `GITEA_ACTIONS`, `WOODPECKER_CI`, `SEMAPHORE`, and
+    `APPVEYOR`.
+28. **Static manifest linting (`emconr lint`), delta manifest merging
+    (`record --merge`), parallel `check`, and directory `diff`.**
+    `emconr lint` (and read-only MCP tool `lint_manifest`) evaluates offline
+    policy hygiene checks (`broad-cidr` below `/8` IPv4 or `/16` IPv6,
+    `shadowed-rule`, `ci-env-unstripped`, `loopback-allow-all`,
+    `builtin-delegation-allowed`, `no-scenarios`, `declared-without-allows`,
+    and optional `unused-allow-rule` against `--receipt-dir`), failing with
+    exit 1 under `--strict` when warnings or errors are present.
+    `emconr record --merge <EGRESS.toml>` emits `[[allow]]` blocks only for
+    destinations not yet permitted by an existing manifest, avoiding ID
+    collisions and preserving existing comments and scenarios on in-place
+    `--output ... --overwrite`. `emconr check` adds `-j/--jobs` for
+    bounded worker parallelism (preserving deterministic manifest report order)
+    and `--fail-fast` (suppressing partial unused-rule reports). `emconr diff`
+    and MCP `diff_receipts` compare matching scenario stems across two receipt
+    directories and flag new failing scenarios or destination regressions.

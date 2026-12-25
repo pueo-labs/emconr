@@ -23,16 +23,18 @@ Statements [62] [64].
    automatically [92], `emconr check` exits `3` until a reviewer replaces
    every `TODO` with a clear justification.
 3. Review every `[[allow]]` line, replace `why = "TODO"`, and commit
-   `EGRESS.toml`.
-4. Run `emconr check --receipt-dir receipts EGRESS.toml` on every pull request
-   and push (optionally add `--sarif results.sarif`, `--junit junit.xml`, or
-   `--strict-unused` to catch stale allow rules).
-5. Optionally compare against the previous baseline receipt and verify offline
-   receipts before signing:
+   `EGRESS.toml`. To capture incremental additions without rewriting manual
+   rules or comments, use `emconr record --merge EGRESS.toml --output EGRESS.toml --overwrite -- <command>`.
+4. Run `emconr lint --strict EGRESS.toml` for offline policy hygiene checks and
+   `emconr check --receipt-dir receipts EGRESS.toml` (optionally add `-j 4`,
+   `--fail-fast`, `--sarif results.sarif`, `--junit junit.xml`, or
+   `--strict-unused`) on every pull request and push.
+5. Optionally compare against the previous baseline receipt or receipt
+   directory and verify offline receipts before signing:
 
    ```bash
    emconr verify receipts/recorded.json --manifest EGRESS.toml
-   emconr diff --markdown baseline.json receipts/recorded.json >> "$GITHUB_STEP_SUMMARY"
+   emconr diff --markdown baseline-receipts receipts >> "$GITHUB_STEP_SUMMARY"
    ```
 
 ## Caveats for test suites as scenarios

@@ -52,3 +52,12 @@ expect = "silent"
 [scenario.workflow]
 expect_exit = [0]
 witness_stdout = "destinations: unchanged"
+
+[[scenario]]
+name = "lint-silent"
+run = ["./target/debug/emconr", "lint", "--strict", "EGRESS.toml"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "manifest lint: OK"

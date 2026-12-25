@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 
 use crate::model::{
-    EventKind, Receipt, ReceiptDiff, ReceiptVerification, Verdict, WorkflowStatus,
-    format_allow_blocks_from_receipt,
+    DirectoryDiff, EventKind, LintReport, LintSeverity, Receipt, ReceiptDiff, ReceiptVerification,
+    Verdict, WorkflowStatus, format_allow_blocks_from_receipt,
 };
 use crate::supervise::doctor::DoctorReport;
 
@@ -421,4 +421,131 @@ pub fn format_unused_rules_markdown(unused_rules: &[String]) -> String {
     }
     let formatted: Vec<String> = unused_rules.iter().map(|id| format!("`{id}`")).collect();
     format!("\nUnused `[[allow]]` rules: {}\n", formatted.join(", "))
+}
+
+pub fn format_lint_text(report: &LintReport) -> String {
+    let mut out = String::new();
+    if report.errors == 0 && report.warnings == 0 {
+        if report.info == 0 {
+            out.push_str("manifest lint: OK (0 errors, 0 warnings)\n");
+        } else {
+            out.push_str(&format!(
+                "manifest lint: OK (0 errors, 0 warnings, {} info)\n",
+                report.info
+            ));
+        }
+    } else {
+        out.push_str(&format!(
+            "manifest lint: {} error(s), {} warning(s), {} info\n",
+            report.errors, report.warnings, report.info
+        ));
+    }
+    for f in &report.findings {
+        let level = match f.severity {
+            LintSeverity::Error => "ERROR",
+            LintSeverity::Warning => "WARN",
+            LintSeverity::Info => "INFO",
+        };
+        let mut scope = String::new();
+        if let Some(ref r) = f.rule_id {
+            scope.push_str(&format!(" rule={r}"));
+        }
+        if let Some(ref s) = f.scenario {
+            scope.push_str(&format!(" scenario={s}"));
+        }
+        out.push_str(&format!(
+            "  [{level}] [{}]{}: {}\n",
+            f.code, scope, f.message
+        ));
+    }
+    out
+}
+
+pub fn format_dir_diff_text(dir_diff: &DirectoryDiff) -> String {
+    let mut out = String::new();
+    if dir_diff.entries.is_empty() {
+        out.push_str("directory diff: no receipts found\n");
+        return out;
+    }
+    for entry in &dir_diff.entries {
+        match entry.status.as_str() {
+            "added_scenario" => {
+                let v = entry.new_verdict.map_or("unknown", Verdict::as_str);
+                out.push_str(&format!("scenario {}: added ({v})\n", entry.scenario));
+            }
+            "removed_scenario" => {
+                let v = entry.old_verdict.map_or("unknown", Verdict::as_str);
+                out.push_str(&format!("scenario {}: removed ({v})\n", entry.scenario));
+            }
+            _ => {
+                out.push_str(&format!("scenario {}:\n", entry.scenario));
+                if let Some(ref d) = entry.diff {
+                    for line in format_diff_text(d).lines() {
+                        out.push_str(&format!("  {line}\n"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn format_dir_diff_markdown(dir_diff: &DirectoryDiff) -> String {
+    let mut out = String::new();
+    out.push_str("### emconr directory receipt diff\n\n");
+    out.push_str("| Scenario | Status | Verdict | Added | Vanished |\n");
+    out.push_str("| --- | --- | --- | --- | --- |\n");
+    for entry in &dir_diff.entries {
+        let (verdict_col, added_col, vanished_col) = match entry.status.as_str() {
+            "added_scenario" => (
+                format!(
+                    "`none` -> `{}`",
+                    entry.new_verdict.map_or("unknown", Verdict::as_str)
+                ),
+                "-".to_string(),
+                "-".to_string(),
+            ),
+            "removed_scenario" => (
+                format!(
+                    "`{}` -> `none`",
+                    entry.old_verdict.map_or("unknown", Verdict::as_str)
+                ),
+                "-".to_string(),
+                "-".to_string(),
+            ),
+            _ => match &entry.diff {
+                Some(d) => (
+                    format!(
+                        "`{}` -> `{}`",
+                        d.old_verdict.as_str(),
+                        d.new_verdict.as_str()
+                    ),
+                    if d.added.is_empty() {
+                        "none".to_string()
+                    } else {
+                        d.added
+                            .iter()
+                            .map(|x| format!("`{x}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    if d.vanished.is_empty() {
+                        "none".to_string()
+                    } else {
+                        d.vanished
+                            .iter()
+                            .map(|x| format!("`{x}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                ),
+                None => ("-".to_string(), "-".to_string(), "-".to_string()),
+            },
+        };
+        out.push_str(&format!(
+            "| `{}` | `{}` | {verdict_col} | {added_col} | {vanished_col} |\n",
+            entry.scenario, entry.status
+        ));
+    }
+    out
 }
