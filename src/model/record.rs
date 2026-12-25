@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use super::event::EventKind;
-use super::manifest::{Proto, RunMode, is_fake_ip, parse_ip_str};
+use super::manifest::{Expect, Manifest, Proto, RunMode, is_fake_ip, parse_ip_str};
 use super::receipt::Receipt;
+use super::verdict::evaluate_verdict;
 use super::{followed_by_dns_from_same_pid, is_fallback_resolver_socket, normalize_unix_path};
 
 #[derive(Default)]
@@ -23,6 +24,32 @@ struct CidrEntry {
 /// non-local destination present in `receipt`. When `undeclared_only` is true,
 /// events that already matched a manifest rule are skipped.
 pub fn format_allow_blocks_from_receipt(receipt: &Receipt, undeclared_only: bool) -> Vec<String> {
+    format_allow_blocks_inner(receipt, undeclared_only, BTreeSet::new())
+}
+
+/// Formats new `[[allow]]` TOML blocks with `why = "TODO"` only for destinations
+/// in `receipt` not already permitted by `existing`, initializing slug tracking
+/// with existing rule IDs so emitted IDs never collide.
+pub fn format_delta_allow_blocks(receipt: &Receipt, existing: &Manifest) -> Vec<String> {
+    let sink_required = receipt.run.mode.iter().any(|m| m == "sink");
+    let eval = evaluate_verdict(
+        &receipt.events,
+        &receipt.coverage,
+        existing,
+        Expect::Declared,
+        sink_required,
+    );
+    let mut annotated = receipt.clone();
+    annotated.events = eval.annotated_events;
+    let initial_ids: BTreeSet<String> = existing.allow.iter().map(|r| r.id.clone()).collect();
+    format_allow_blocks_inner(&annotated, true, initial_ids)
+}
+
+fn format_allow_blocks_inner(
+    receipt: &Receipt,
+    undeclared_only: bool,
+    mut used_ids: BTreeSet<String>,
+) -> Vec<String> {
     let mut hosts: BTreeMap<String, HostEntry> = BTreeMap::new();
     let mut cidrs: BTreeMap<String, CidrEntry> = BTreeMap::new();
     let mut loopbacks: BTreeSet<(u16, Option<Proto>)> = BTreeSet::new();
@@ -127,7 +154,6 @@ pub fn format_allow_blocks_from_receipt(receipt: &Receipt, undeclared_only: bool
         }
     }
 
-    let mut used_ids = BTreeSet::new();
     let mut allow_blocks = Vec::new();
 
     for (host, entry) in &hosts {
@@ -485,5 +511,123 @@ mod tests {
             parsed.validate(true).is_err(),
             "TODO must fail strict check"
         );
+    }
+
+    #[test]
+    fn delta_allow_blocks_skips_covered_and_avoids_id_collisions() {
+        let existing = Manifest::parse_toml(
+            r#"
+version = 1
+[[allow]]
+id = "updates-example-org"
+host = "updates.example.org"
+why = "already declared"
+"#,
+        )
+        .unwrap();
+
+        let receipt = Receipt {
+            schema: "emconr.receipt/v1".to_string(),
+            tool: ToolInfo {
+                name: "emconr".to_string(),
+                version: "0.1.0".to_string(),
+            },
+            run: RunInfo {
+                scenario: None,
+                started_at: "2026-12-25T00:00:00Z".to_string(),
+                duration_ms: 10,
+                mode: vec!["seccomp".to_string()],
+                kernel: "6.18.0".to_string(),
+                arch: "x86_64".to_string(),
+                subject_exit: Some(0),
+                timed_out: false,
+            },
+            subject: SubjectInfo {
+                name: Some("demo".to_string()),
+                path: "demo".to_string(),
+                sha256: "abc".to_string(),
+                interpreter: None,
+                argv: ArgvField::redacted(),
+            },
+            manifest: None,
+            environment: EnvironmentInfo {
+                names_set: Vec::new(),
+                names_removed: Vec::new(),
+            },
+            coverage: Coverage {
+                seccomp: "active".to_string(),
+                io_uring: "blocked".to_string(),
+                sink: "not_requested".to_string(),
+                canary: "observed".to_string(),
+                supervisor: "healthy".to_string(),
+            },
+            process_coverage: ProcessCoverage::FullTree,
+            events: vec![
+                Event {
+                    seq: 1,
+                    t_ms: 1,
+                    pid: 10,
+                    comm: "app".to_string(),
+                    syscall: "sendto".to_string(),
+                    kind: EventKind::DnsQuery,
+                    family: "inet".to_string(),
+                    proto: Some("udp".to_string()),
+                    dst: Some(DstAddr {
+                        ip: "127.0.0.53".to_string(),
+                        port: 53,
+                    }),
+                    dns_name: Some("updates.example.org".to_string()),
+                    qtype: Some(1),
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: Some(32),
+                    tree_owned: None,
+                    ppid: None,
+                    caller_module: None,
+                    action: EventAction::Faked,
+                    declared: None,
+                },
+                Event {
+                    seq: 2,
+                    t_ms: 2,
+                    pid: 10,
+                    comm: "app".to_string(),
+                    syscall: "sendto".to_string(),
+                    kind: EventKind::DnsQuery,
+                    family: "inet".to_string(),
+                    proto: Some("udp".to_string()),
+                    dst: Some(DstAddr {
+                        ip: "127.0.0.53".to_string(),
+                        port: 53,
+                    }),
+                    dns_name: Some("new.example.org".to_string()),
+                    qtype: Some(1),
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: Some(32),
+                    tree_owned: None,
+                    ppid: None,
+                    caller_module: None,
+                    action: EventAction::Faked,
+                    declared: None,
+                },
+            ],
+            fake_ip_map: Vec::new(),
+            summary: SummaryInfo {
+                attempts: 2,
+                undeclared: vec![],
+                declared_used: vec![],
+            },
+            verdict: Verdict::UndeclaredEgress,
+            workflow: WorkflowResult::not_asserted(),
+            limits: Vec::new(),
+        };
+
+        let delta = format_delta_allow_blocks(&receipt, &existing);
+        assert_eq!(delta.len(), 1);
+        assert!(delta[0].contains("new.example.org"));
+        assert!(!delta[0].contains("updates.example.org"));
     }
 }

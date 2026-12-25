@@ -8,10 +8,11 @@ declare. Nothing leaves the machine. No root. One static binary.
 
 > **Status: early development (pre-release).** `seccomp` mode, unprivileged
 > in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `record`,
-> `diff`, `verify`, `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt v1,
-> `--intoto` wrapping, SARIF 2.1.0 / JUnit XML / `--strict-unused` CI outputs,
-> in-supervisor UDP and TCP DNS answering (with source-address rewrite), TLS
-> SNI and HTTP `Host` capture (with domain-fronting mismatch checks), default
+> `diff`, `lint`, `verify`, `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt
+> v1, `--intoto` wrapping, SARIF 2.1.0 / JUnit XML / `--strict-unused` / `-j`
+> CI outputs, in-supervisor UDP and TCP DNS answering (with source-address
+> rewrite), TLS SNI, HTTP `Host`/absolute-URI, h2c `:authority`, and TFO
+> capture (with domain-fronting mismatch checks), default refusal of built-in
 > refusal of built-in resolver and container delegation Unix sockets,
 > `loopback = "tree"`, CI marker stripping, basename-only `caller_module`
 > attribution, the false-silent and hardening corpora, independent workflow

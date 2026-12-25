@@ -10,30 +10,35 @@ receipt, needs no root, and nothing leaves the machine.
 
 - Research, design, formats, and JSON Schemas (`schemas/`) are written.
 - Core Rust CLI is implemented (`doctor`, `run`, `check`, `record`, `diff`,
-  `verify`, `explain`, `demo`, `mcp`):
+  `lint`, `verify`, `explain`, `demo`, `mcp`):
   hand-written classic BPF filter, seccomp user-notification supervisor,
   canary self-test, in-supervisor IPv4+IPv6 UDP and TCP port 53 DNS responder
   with source-address rewrite (`NXDOMAIN` in `seccomp`; unique `198.18.0.0/15`
   fake `A` IP and `NODATA` for `AAAA`/`HTTPS`/`SVCB` in `sink`/`both`),
-  unprivileged loopback TCP sink (multi-segment TLS SNI and HTTP `Host`/CONNECT
-  capture with domain-fronting consistency checks, UDP 443 refused by name,
-  poll-based shutdown draining, and wildcard pre-bind correlation), built-in
-  refusal of delegating resolver and container daemon Unix sockets, exotic
-  socket family refusal, `loopback = "tree"` with on-behalf
-  `bind`/`listen`/`connect`, non-loopback `listen` and nonzero-port UDP/RAW
-  `bind` refusal, expanded CI marker stripping, fail-closed supervisor fault
-  handling, the 15-row false-silent corpus (`tests/false_silent.rs`) plus
-  hardening suite (`tests/wave_hardening.rs`), resolver matrix tests
-  (`tests/resolver_matrix.rs`), workflow acceptance separation with path
-  witnesses and server-coverage checks (`tests/workflow_acceptance.rs`),
-  starter manifest recording and local receipt diffing
-  (`tests/record_and_diff.rs`), offline `emconr verify` integrity/parity checks,
-  `EGRESS.toml` parser, receipt v1 JSON writer with basename-only
-  `caller_module` and `ppid` attribution, `--intoto` Statement wrapper, CI
-  adoption/signing guide (`docs/ci-adoption.md`) plus `--sarif`, `--junit`,
-  and `--strict-unused`, soak `--summary-interval` stderr summaries,
-  `verify_receipt` in the read-only-by-default stdio MCP server (`emconr mcp
-  [--allow-run]`), and IPv4-only fallback in the DNS responder and TCP sink.
+  unprivileged loopback TCP sink (multi-segment TLS SNI, HTTP `Host`/`CONNECT`/
+  absolute-URI, and cleartext HTTP/2 `:authority` capture via RFC 7541 HPACK
+  with domain-fronting consistency checks, UDP 443 refused by name, poll-based
+  shutdown draining, and wildcard pre-bind correlation), TCP Fast Open
+  `SOCK_STREAM` `sendto`/`sendmsg` host/SNI capture, built-in refusal of
+  delegating resolver and container daemon Unix sockets, exotic socket family
+  refusal, `loopback = "tree"` with on-behalf `bind`/`listen`/`connect`,
+  non-loopback `listen` and nonzero-port UDP/RAW `bind` refusal, expanded CI
+  marker stripping, fail-closed supervisor fault handling, the 15-row
+  false-silent corpus (`tests/false_silent.rs`) plus hardening and workflow
+  suites (`tests/wave_hardening.rs`, `tests/wave6_protocol_and_workflow.rs`),
+  resolver matrix tests (`tests/resolver_matrix.rs`), workflow acceptance
+  separation with path witnesses and server-coverage checks
+  (`tests/workflow_acceptance.rs`), starter manifest recording, `--merge` delta
+  updates, and file/directory receipt diffing (`tests/record_and_diff.rs`),
+  static manifest hygiene linting (`emconr lint`), offline `emconr verify`
+  integrity/parity checks, `EGRESS.toml` parser, receipt v1 JSON writer with
+  basename-only `caller_module` and `ppid` attribution, `--intoto` Statement
+  wrapper, parallel `-j/--jobs` and `--fail-fast` execution, CI adoption and
+  signing guide (`docs/ci-adoption.md`) plus `--sarif`, `--junit`, and
+  `--strict-unused`, soak `--summary-interval` stderr summaries,
+  `verify_receipt` and `lint_manifest` in the read-only-by-default stdio MCP
+  server (`emconr mcp [--allow-run]`), and IPv4-only fallback in the DNS
+  responder and TCP sink.
 - Self-hosted CI runs natively on Linux x86_64 and ARM64.
 - Reusable self-hosted CI workflow (`.github/workflows/reusable-check.yml`),
   static musl release pipeline (`.github/workflows/release.yml`), and AUR

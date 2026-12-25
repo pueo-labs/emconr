@@ -126,3 +126,5 @@ time). Counts change; treat them as a snapshot.
 94. OASIS Static Analysis Results Interchange Format (SARIF) Version 2.1.0. https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
 95. close_range(2), Linux man-pages (`CLOSE_RANGE_CLOEXEC`). https://man7.org/linux/man-pages/man2/close_range.2.html
 96. proc_pid_maps(5), Linux man-pages (`/proc/[pid]/maps`). https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html
+97. RFC 9113, HTTP/2 (Section 3.4, HTTP/2 Connection Preface). https://www.rfc-editor.org/rfc/rfc9113.html
+98. RFC 7541, HPACK: Header Compression for HTTP/2 (Appendix B, Huffman Code). https://www.rfc-editor.org/rfc/rfc7541.html

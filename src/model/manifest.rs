@@ -262,13 +262,8 @@ impl Cidr {
                 if prefix > 32 {
                     return Err(ManifestError(format!("invalid IPv4 CIDR prefix /{prefix}")));
                 }
-                let mask = if prefix == 0 {
-                    0
-                } else {
-                    u32::MAX << (32 - prefix)
-                };
                 Ok(Cidr::V4 {
-                    net: u32::from(v4) & mask,
+                    net: u32::from(v4) & mask_v4(prefix),
                     prefix,
                 })
             }
@@ -276,13 +271,8 @@ impl Cidr {
                 if prefix > 128 {
                     return Err(ManifestError(format!("invalid IPv6 CIDR prefix /{prefix}")));
                 }
-                let mask = if prefix == 0 {
-                    0
-                } else {
-                    u128::MAX << (128 - prefix)
-                };
                 Ok(Cidr::V6 {
-                    net: u128::from(v6) & mask,
+                    net: u128::from(v6) & mask_v6(prefix),
                     prefix,
                 })
             }
@@ -292,24 +282,39 @@ impl Cidr {
     pub fn contains(self, ip: IpAddr) -> bool {
         let norm = normalize_ip(ip);
         match (self, norm) {
-            (Cidr::V4 { net, prefix }, IpAddr::V4(v4)) => {
-                let mask = if prefix == 0 {
-                    0
-                } else {
-                    u32::MAX << (32 - prefix)
-                };
-                (u32::from(v4) & mask) == net
+            (Cidr::V4 { net, prefix }, IpAddr::V4(v4)) => (u32::from(v4) & mask_v4(prefix)) == net,
+            (Cidr::V6 { net, prefix }, IpAddr::V6(v6)) => (u128::from(v6) & mask_v6(prefix)) == net,
+            _ => false,
+        }
+    }
+
+    /// Returns true when every address in `other` is covered by `self`.
+    pub fn contains_cidr(self, other: Cidr) -> bool {
+        match (self, other) {
+            (Cidr::V4 { net: a, prefix: pa }, Cidr::V4 { net: b, prefix: pb }) => {
+                pa <= pb && (b & mask_v4(pa)) == a
             }
-            (Cidr::V6 { net, prefix }, IpAddr::V6(v6)) => {
-                let mask = if prefix == 0 {
-                    0
-                } else {
-                    u128::MAX << (128 - prefix)
-                };
-                (u128::from(v6) & mask) == net
+            (Cidr::V6 { net: a, prefix: pa }, Cidr::V6 { net: b, prefix: pb }) => {
+                pa <= pb && (b & mask_v6(pa)) == a
             }
             _ => false,
         }
+    }
+}
+
+fn mask_v4(prefix: u8) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    }
+}
+
+fn mask_v6(prefix: u8) -> u128 {
+    if prefix == 0 {
+        0
+    } else {
+        u128::MAX << (128 - prefix)
     }
 }
 
@@ -654,5 +659,23 @@ why = "TODO"
         assert!(c.contains(mapped));
         let lo_mapped: IpAddr = "::ffff:127.0.0.53".parse().unwrap();
         assert!(is_loopback_ip(lo_mapped));
+    }
+
+    #[test]
+    fn cidr_contains_cidr_checks_prefix_hierarchy() {
+        let v4_broad = Cidr::parse("203.0.0.0/16").unwrap();
+        let v4_sub = Cidr::parse("203.0.113.0/24").unwrap();
+        let v4_other = Cidr::parse("198.51.100.0/24").unwrap();
+        let v4_zero = Cidr::parse("0.0.0.0/0").unwrap();
+        let v6_broad = Cidr::parse("2001:db8::/32").unwrap();
+        let v6_sub = Cidr::parse("2001:db8:1::/48").unwrap();
+
+        assert!(v4_broad.contains_cidr(v4_sub));
+        assert!(v4_sub.contains_cidr(v4_sub));
+        assert!(!v4_sub.contains_cidr(v4_broad));
+        assert!(!v4_broad.contains_cidr(v4_other));
+        assert!(v4_zero.contains_cidr(v4_sub));
+        assert!(v6_broad.contains_cidr(v6_sub));
+        assert!(!v4_broad.contains_cidr(v6_sub));
     }
 }

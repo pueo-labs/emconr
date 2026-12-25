@@ -46,6 +46,24 @@ pub fn format_check_sarif(
         }
 
         if r.verdict == Verdict::UndeclaredEgress {
+            if r.summary.undeclared.is_empty() {
+                results.push(json!({
+                    "ruleId": "emconr/undeclared-egress",
+                    "level": "error",
+                    "message": {
+                        "text": format!("Scenario '{scenario}' ended with undeclared_egress verdict")
+                    },
+                    "locations": [{
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": manifest_uri }
+                        }
+                    }],
+                    "properties": {
+                        "scenario": scenario,
+                        "verdict": r.verdict.as_str()
+                    }
+                }));
+            }
             for target in &r.summary.undeclared {
                 let sample = r
                     .events
@@ -268,7 +286,11 @@ mod tests {
             limits: vec![],
         };
 
-        let raw = format_check_sarif(&[receipt], "./EGRESS.toml", &["stale-rule".to_string()]);
+        let raw = format_check_sarif(
+            std::slice::from_ref(&receipt),
+            "./EGRESS.toml",
+            &["stale-rule".to_string()],
+        );
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["version"], "2.1.0");
         let results = v["runs"][0]["results"].as_array().unwrap();
@@ -277,5 +299,13 @@ mod tests {
         assert_eq!(results[0]["properties"]["caller_module"], "libcurl.so.4");
         assert_eq!(results[1]["ruleId"], "emconr/unused-allow-rule");
         assert_eq!(results[1]["level"], "warning");
+
+        let mut empty_undeclared = receipt;
+        empty_undeclared.summary.undeclared.clear();
+        let fallback_raw = format_check_sarif(&[empty_undeclared], "EGRESS.toml", &[]);
+        let fb: serde_json::Value = serde_json::from_str(&fallback_raw).unwrap();
+        let fb_results = fb["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(fb_results.len(), 1);
+        assert_eq!(fb_results[0]["ruleId"], "emconr/undeclared-egress");
     }
 }

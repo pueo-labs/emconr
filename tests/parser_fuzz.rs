@@ -2,7 +2,7 @@
 
 use emconr::model::{Manifest, normalize_unix_path};
 use emconr::sink::dns;
-use emconr::sink::parse::{parse_http_host, parse_tls_sni};
+use emconr::sink::parse::{parse_h2c_authority, parse_http_host, parse_tls_sni};
 use emconr::supervise::sockaddr::parse_sockaddr;
 
 struct Rng(u64);
@@ -72,6 +72,19 @@ fn parsers_never_panic_on_adversarial_or_random_inputs() {
     ];
     for &seed in http_seeds {
         let _ = parse_http_host(seed);
+        let _ = parse_h2c_authority(seed);
+    }
+
+    // Crafted h2c corner cases: truncated headers, PADDED/PRIORITY overflows, invalid HPACK ints/Huffman.
+    let h2c_seeds: &[&[u8]] = &[
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\xff\xff\xff\x01\x00\x00\x00\x00\x01",
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x02\x01\x28\x00\x00\x00\x01\x05\x00",
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x06\x01\x00\x00\x00\x00\x01\x41\xff\xff\xff\xff\x7f",
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x06\x01\x00\x00\x00\x00\x01\x41\x83\xff\xff\xf8",
+    ];
+    for &seed in h2c_seeds {
+        let _ = parse_h2c_authority(seed);
     }
 
     // Unix path normalization corner cases.
@@ -99,7 +112,31 @@ fn parsers_never_panic_on_adversarial_or_random_inputs() {
         }
         let _ = parse_tls_sni(&buf);
         let _ = parse_http_host(&buf);
+        let _ = parse_h2c_authority(&buf);
         let _ = parse_sockaddr(&buf);
+    }
+
+    // Mutate valid HTTP/2 preface + HEADERS header across 500 cases.
+    let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    for _ in 0..500 {
+        let body_len = rng.next_usize(128);
+        let mut h2 = Vec::with_capacity(preface.len() + 9 + body_len);
+        h2.extend_from_slice(preface);
+        h2.extend_from_slice(&[
+            ((body_len >> 16) & 0xff) as u8,
+            ((body_len >> 8) & 0xff) as u8,
+            (body_len & 0xff) as u8,
+            0x01,
+            (rng.next_u64() & 0xff) as u8,
+            0,
+            0,
+            0,
+            1,
+        ]);
+        let start = h2.len();
+        h2.resize(start + body_len, 0);
+        rng.fill_bytes(&mut h2[start..]);
+        let _ = parse_h2c_authority(&h2);
     }
 
     // Also mutate a valid TLS record header and DNS query header across 500 cases.

@@ -1,13 +1,16 @@
 # Design
 
 Status: `seccomp` mode, unprivileged in-supervisor `sink` and `both` modes,
-`doctor`, `run`, `check` (`--sarif`, `--junit`, `--strict-unused`), `record`,
-`diff`, `verify`, `explain`, `demo`, `mcp`, soak periodic summaries, UDP and
-TCP DNS answering [93] with source-address rewrite, built-in resolver and
-container delegation socket refusal, `loopback = "tree"`, CI marker stripping,
-basename-only `caller_module` attribution [96], and the false-silent and
-hardening corpora are implemented. The optional namespace+smoltcp sink remains
-deferred. Bracketed numbers point to [references.md](references.md).
+`doctor`, `run`, `check` (`--sarif`, `--junit`, `--strict-unused`, `-j`,
+`--fail-fast`), `record` (`--merge`), `diff` (file or directory), `lint`,
+`verify`, `explain`, `demo`, `mcp`, soak periodic summaries, UDP and TCP DNS
+answering [93] with source-address rewrite, TLS SNI / HTTP `Host`/absolute-URI
+/ cleartext HTTP/2 `:authority` [97] [98] / TFO capture, built-in resolver
+and container delegation socket refusal, `loopback = "tree"`, CI marker
+stripping, basename-only `caller_module` attribution [96], and the
+false-silent and hardening corpora are implemented. The optional
+namespace+smoltcp sink remains deferred. Bracketed numbers point to
+[references.md](references.md).
 
 ## Goals
 
@@ -75,10 +78,13 @@ deferred. Bracketed numbers point to [references.md](references.md).
      original server via `process_vm_writev` so strict resolvers such as
      c-ares [83] and hickory-resolver accept the reply.
    - Any other non-local destination: in `seccomp` mode, `ECONNREFUSED` for
-     `connect` and UDP port 443, fake success for other datagram sends. In
-     `sink`/`both` mode, TCP connects redirect to the in-supervisor loopback
-     listener to capture TLS ClientHello SNI and HTTP `Host` (including `CONNECT`
-     authorities) before closing, and UDP port 443 is refused by name. Under
+     `connect`, UDP port 443, and non-local `SOCK_STREAM` sends (capturing up to
+     16 KiB of TFO TLS SNI or HTTP `Host`/authority), and fake success for other
+     datagram sends. In `sink`/`both` mode, TCP connects redirect to the
+     in-supervisor loopback listener to capture TLS ClientHello SNI, HTTP
+     `Host` (including `CONNECT` authorities and proxy absolute-URIs), and
+     cleartext HTTP/2 (`h2c`, RFC 9113 [97] / RFC 7541 [98]) `:authority`
+     pseudo-headers before closing, and UDP port 443 is refused by name. Under
      `expect = "declared"`, every distinct observed name (`dns_name`, `sni`,
      `http_host`) must match allowed rules. Recorded with `ppid` and
      basename-only `caller_module` from `/proc/<tgid>/maps` [96].
@@ -104,8 +110,9 @@ namespaces (so it works under Ubuntu 24.04 AppArmor restrictions [12] [13]):
 2. Non-local TCP connects (to fake addresses or literal IPs) redirect on the
    subject's own socket to an in-supervisor loopback TCP listener (IPv4 and
    IPv6). The listener reads up to 16 KiB across segments to parse TLS
-   ClientHello SNI or HTTP `Host`, records the `sunk` event correlated with
-   `fake_ip_map`, and closes. Nothing is forwarded.
+   ClientHello SNI, HTTP `Host`/absolute-URI, or HTTP/2 cleartext `:authority`
+   [97] [98], records the `sunk` event correlated with `fake_ip_map`, and
+   closes. Nothing is forwarded.
 3. UDP datagrams to port 443 (QUIC) are recorded by fake-IP name and refused
    with `ECONNREFUSED` so HTTP/3 falls back to TCP.
 
@@ -152,9 +159,11 @@ emconr run [--mode seccomp|sink|both] [--duration 60s] [--summary-interval 1m]
            [--keep-argv] [--keep-ci-env] [--json] -- <command>...
 emconr check [EGRESS.toml] [--scenario <name>] [--receipt-dir <dir>]
              [--intoto] [--json] [--markdown] [--sarif <path>] [--junit <path>]
-             [--strict-unused] [--keep-argv] [--keep-ci-env]
-emconr record [--output EGRESS.toml] -- <command>...
-emconr diff <old.json> <new.json> [--json] [--markdown]
+             [--strict-unused] [-j|--jobs <N>] [--fail-fast]
+             [--keep-argv] [--keep-ci-env]
+emconr record [--output EGRESS.toml] [--merge EGRESS.toml] -- <command>...
+emconr diff <old.json|old_dir> <new.json|new_dir> [--json] [--markdown]
+emconr lint [EGRESS.toml] [--strict] [--json] [--receipt-dir <dir>]
 emconr verify <receipt> [--manifest EGRESS.toml] [--binary <path>] [--json]
 emconr doctor [--json]              # kernel, seccomp, sink, userns, TUN, canary self-test
 emconr explain <receipt> [event]    # plain-language reading, attribution, suggested [[allow]]
@@ -163,9 +172,9 @@ emconr mcp [--allow-run]            # stdio MCP server, read-only by default
 ```
 
 `emconr mcp` speaks MCP over stdio [67]. By default it exposes reading,
-verifying, diffing, and explaining receipts and manifests only
-(`doctor`, `verify_receipt`, `explain_receipt`, `inspect_manifest`,
-`diff_receipts`). Running commands is available only
+verifying, linting, diffing, and explaining receipts and manifests only
+(`doctor`, `verify_receipt`, `lint_manifest`, `explain_receipt`,
+`inspect_manifest`, `diff_receipts`). Running commands is available only
 with `--allow-run`, because running arbitrary commands on request is a larger
 trust decision than reading a file.
 
@@ -186,10 +195,11 @@ a terminal and colors are allowed.
 
 Hand-written, small, and fuzzed: the classic BPF program, DNS question
 parsing and answer building (UDP and TCP [93]), TLS ClientHello SNI parsing,
-HTTP Host parsing, offline receipt verification, SARIF 2.1.0 [94] and JUnit
-XML formatters, `close_range(2)` [95] descriptor sanitization, `/proc/<tgid>/maps`
-[96] basename extraction, the netlink calls that configure the TUN device, the
-MCP stdio server, and terminal styling.
+HTTP Host/absolute-URI and HTTP/2 cleartext HPACK `:authority` parsing
+[97] [98], static manifest linting, offline receipt verification, SARIF 2.1.0
+[94] and JUnit XML formatters, `close_range(2)` [95] descriptor sanitization,
+`/proc/<tgid>/maps` [96] basename extraction, the netlink calls that configure
+the TUN device, the MCP stdio server, and terminal styling.
 
 ## Left out on purpose
 

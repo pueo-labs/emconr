@@ -57,6 +57,10 @@ pub const CI_ENV_MARKERS: &[&str] = &[
     "BITBUCKET_BUILD_NUMBER",
     "CODEBUILD_BUILD_ID",
     "DRONE",
+    "GITEA_ACTIONS",
+    "WOODPECKER_CI",
+    "SEMAPHORE",
+    "APPVEYOR",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1774,6 +1778,13 @@ fn handle_sendto(
             .as_ref()
             .and_then(|r| r.lookup_fake_ip(ip));
         let is_quic = stype == libc::SOCK_DGRAM && port == 443;
+        let (sni, http_host) = if stype == libc::SOCK_STREAM && len > 0 && buf_ptr != 0 {
+            let preview =
+                read_remote_mem(pid, buf_ptr, (len as usize).min(16_384)).unwrap_or_default();
+            crate::sink::parse::extract_stream_hosts(&preview)
+        } else {
+            (None, None)
+        };
         let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
@@ -1790,8 +1801,8 @@ fn handle_sendto(
             }),
             dns_name,
             qtype: None,
-            sni: None,
-            http_host: None,
+            sni,
+            http_host,
             unix_path: None,
             bytes: Some(len),
             tree_owned: None,
@@ -2113,6 +2124,11 @@ fn process_one_msghdr(
             .as_ref()
             .and_then(|r| r.lookup_fake_ip(ip));
         let is_quic = stype == libc::SOCK_DGRAM && port == 443;
+        let (sni, http_host) = if stype == libc::SOCK_STREAM && !payload.is_empty() {
+            crate::sink::parse::extract_stream_hosts(&payload)
+        } else {
+            (None, None)
+        };
         let (event_pid, ppid, caller_module) = non_local_attr(pid, rip);
         state.push_event(Event {
             seq: 0,
@@ -2129,8 +2145,8 @@ fn process_one_msghdr(
             }),
             dns_name,
             qtype: None,
-            sni: None,
-            http_host: None,
+            sni,
+            http_host,
             unix_path: None,
             bytes: Some(total_len as u64),
             tree_owned: None,
