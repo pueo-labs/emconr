@@ -22,23 +22,28 @@ receipt, needs no root, and nothing leaves the machine.
   `SOCK_STREAM` `sendto`/`sendmsg` host/SNI capture, built-in refusal of
   delegating resolver and container daemon Unix sockets, exotic socket family
   refusal, `loopback = "tree"` with on-behalf `bind`/`listen`/`connect`,
-  non-loopback `listen` and nonzero-port UDP/RAW `bind` refusal, expanded CI
-  marker stripping, fail-closed supervisor fault handling, the 15-row
-  false-silent corpus (`tests/false_silent.rs`) plus hardening and workflow
-  suites (`tests/wave_hardening.rs`, `tests/wave6_protocol_and_workflow.rs`),
-  resolver matrix tests (`tests/resolver_matrix.rs`), workflow acceptance
+  non-loopback `listen` and nonzero-port UDP/RAW `bind` refusal, default
+  refusal of built-in resolver, container delegation, and system D-Bus
+  (`/run/dbus/system_bus_socket`) Unix sockets, `emconr doctor` Landlock ABI
+  probing, expanded CI marker stripping, fail-closed supervisor fault
+  handling with exact incomplete-coverage diagnostics, the 16-row false-silent
+  corpus (`tests/false_silent.rs`) plus hardening, ecosystem adoption, and
+  workflow suites (`tests/wave_hardening.rs`, `tests/adoption_ecosystems.rs`,
+  `tests/wave6_protocol_and_workflow.rs`), resolver matrix tests including
+  static musl resolution (`tests/resolver_matrix.rs`), workflow acceptance
   separation with path witnesses and server-coverage checks
-  (`tests/workflow_acceptance.rs`), starter manifest recording, `--merge` delta
-  updates, and file/directory receipt diffing (`tests/record_and_diff.rs`),
-  static manifest hygiene linting (`emconr lint`), offline `emconr verify`
-  integrity/parity checks, `EGRESS.toml` parser, receipt v1 JSON writer with
-  basename-only `caller_module` and `ppid` attribution, `--intoto` Statement
-  wrapper, parallel `-j/--jobs` and `--fail-fast` execution, CI adoption and
-  signing guide (`docs/ci-adoption.md`) plus `--sarif`, `--junit`, and
-  `--strict-unused`, soak `--summary-interval` stderr summaries,
-  `verify_receipt` and `lint_manifest` in the read-only-by-default stdio MCP
-  server (`emconr mcp [--allow-run]`), and IPv4-only fallback in the DNS
-  responder and TCP sink.
+  (`tests/workflow_acceptance.rs`), starter manifest recording (preserving
+  stale cached fake IPs), `--merge` delta updates, and file/directory receipt
+  diffing (`tests/record_and_diff.rs`), static manifest hygiene linting
+  (`emconr lint`), offline `emconr verify` integrity/parity checks,
+  `EGRESS.toml` parser, receipt v1 JSON writer with basename-only
+  `caller_module` and `ppid` attribution, `--intoto` Statement wrapper,
+  parallel `-j/--jobs` and `--fail-fast` execution, CI adoption and signing
+  guide (`docs/ci-adoption.md`) plus `--sarif`, `--junit`, and `--strict-unused`,
+  soak `--summary-interval` stderr summaries, `verify_receipt` and
+  `lint_manifest` in the read-only-by-default stdio MCP server
+  (`emconr mcp [--allow-run]`), and IPv4-only fallback in the DNS responder and
+  TCP sink.
 - Self-hosted CI runs natively on Linux x86_64 and ARM64.
 - Reusable self-hosted CI workflow (`.github/workflows/reusable-check.yml`),
   static musl release pipeline (`.github/workflows/release.yml`), and AUR

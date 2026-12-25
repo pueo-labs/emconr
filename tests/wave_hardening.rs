@@ -972,6 +972,7 @@ fn doctor_reports_new_sink_and_kernel_probes() {
     assert_eq!(report["ready_for_sink"], true);
     assert!(report["ipv6_loopback_available"].is_boolean());
     assert!(report["close_range_supported"].is_boolean());
+    assert!(report["landlock_abi"].is_null() || report["landlock_abi"].is_u64());
 
     let text_out = Command::new(emconr_bin()).arg("doctor").output().unwrap();
     assert_eq!(text_out.status.code(), Some(0));
@@ -979,6 +980,7 @@ fn doctor_reports_new_sink_and_kernel_probes() {
     assert!(txt.contains("process_vm_writev:"));
     assert!(txt.contains("ipv6 loopback:"));
     assert!(txt.contains("close_range:"));
+    assert!(txt.contains("landlock abi:"));
     assert!(txt.contains("ready for unprivileged sink mode: yes"));
 }
 

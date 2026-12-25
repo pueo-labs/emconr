@@ -206,3 +206,18 @@ saying so. Bracketed numbers point to [references.md](references.md).
     and `--fail-fast` (suppressing partial unused-rule reports). `emconr diff`
     and MCP `diff_receipts` compare matching scenario stems across two receipt
     directories and flag new failing scenarios or destination regressions.
+29. **System D-Bus default refusal, Landlock ABI diagnostic, stale fake-IP
+    preservation, and incomplete-coverage diagnostics.** Partially supersedes
+    the D-Bus deferral in Decision 17: `/run/dbus/system_bus_socket` (including
+    normalized `/var/run/dbus/system_bus_socket`) is added to the built-in
+    refused delegation Unix sockets so `org.freedesktop.resolve1` [100] and
+    other system-bus services cannot act as silent delegation channels under
+    default `defaults.unix = "allow"` (explicitly declarable via
+    `allow[].unix_path`), while session D-Bus and desktop portals remain
+    documented limits highlighted by `emconr explain`. `emconr doctor` probes
+    kernel Landlock ABI availability via `landlock_create_ruleset` version
+    query [99]. `emconr record` preserves stale cached `198.18.0.0/15` fake IPs
+    not allocated in `receipt.fake_ip_map` as `/32` CIDR entries instead of
+    dropping them, and `Inconclusive` receipts/reports list every unhealthy
+    `coverage` field (`coverage: incomplete (...)` and `limits`) rather than
+    reporting raw `coverage.seccomp`.

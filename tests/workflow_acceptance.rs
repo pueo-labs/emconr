@@ -1,6 +1,7 @@
 //! Integration and unit tests separating egress observation from workflow
 //! acceptance, path witnesses, and server coverage (#1).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -8,11 +9,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use emconr::model::{
-    Manifest, PathExercised, ProcessCoverage, Receipt, Verdict, WorkflowExpect,
+    Expect, Manifest, PathExercised, ProcessCoverage, Receipt, RunMode, Verdict, WorkflowExpect,
     WorkflowObservations, WorkflowStatus, combined_exit_code, evaluate_workflow,
 };
+use emconr::report::{format_explain_event, format_receipt_text};
+use emconr::runner::execute_and_build_receipt;
+use emconr::supervise::{DnsMode, RunConfig};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -490,6 +495,114 @@ expect = "silent"
 "#,
     );
     assert!(err.is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_listener_server_coverage_fails_even_when_quiet_and_explain_reports_incomplete_coverage() {
+    let dir = make_temp_dir("srv-zero");
+    let manifest_path = write_manifest(
+        &dir,
+        r#"
+version = 1
+[defaults]
+loopback = "tree"
+duration = "10s"
+
+[[scenario]]
+name = "quiet-no-server"
+run = ["python3", "-c", "print('NO_SERVER_OK')"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "NO_SERVER_OK"
+require_server_coverage = true
+"#,
+    );
+    let (code, receipts, _) = run_check_json(&manifest_path);
+    assert_eq!(code, 1);
+    let r = &receipts[0];
+    assert_eq!(r.verdict, Verdict::Silent);
+    assert_eq!(r.process_coverage, ProcessCoverage::FullTree);
+    assert!(r.workflow.server_coverage_required);
+    assert_eq!(r.workflow.server_coverage_met, Some(false));
+    assert_eq!(r.workflow.status, WorkflowStatus::Failed);
+    assert_eq!(r.workflow.path_exercised, PathExercised::Absent);
+    assert!(
+        r.workflow
+            .reason
+            .as_deref()
+            .is_some_and(|s| s.contains("no listener was started inside the observed subject tree")),
+        "unexpected reason: {:?}",
+        r.workflow.reason
+    );
+
+    // Faulted supervisor produces Inconclusive with explicit incomplete coverage limits + text.
+    let mut cfg = RunConfig {
+        argv: vec![
+            "python3".to_string(),
+            "-c".to_string(),
+            "import socket; s=socket.socket(); \ntry: s.connect(('203.0.113.5', 80))\nexcept OSError: pass\ns.close()".to_string(),
+        ],
+        env_overrides: BTreeMap::new(),
+        keep_ci_env: false,
+        duration: Duration::from_secs(10),
+        mode: RunMode::Seccomp,
+        dns_mode: DnsMode::AnswerInSupervisor,
+        manifest: Manifest::empty(RunMode::Seccomp, "10s".to_string()),
+        run_canary: true,
+        inject_handler_panic: false,
+        inject_unknown_fd_fault: true,
+        capture_stdout: false,
+        forward_stdout: true,
+        summary_interval: None,
+    };
+    let inc_receipt =
+        execute_and_build_receipt(&cfg, None, None, None, Expect::Silent, None, false, "10s")
+            .expect("faulted receipt builds cleanly");
+    assert_eq!(inc_receipt.verdict, Verdict::Inconclusive);
+    assert!(
+        inc_receipt
+            .limits
+            .iter()
+            .any(|l| l.contains("coverage incomplete (supervisor=faulted)")),
+        "limits={:?}",
+        inc_receipt.limits
+    );
+
+    let text = format_receipt_text(&inc_receipt, false);
+    assert!(text.contains("INCONCLUSIVE"), "text={text}");
+    assert!(
+        text.contains("coverage: incomplete (supervisor=faulted)"),
+        "text={text}"
+    );
+    assert!(!text.contains("coverage: active"), "text={text}");
+
+    let explain = format_explain_event(&inc_receipt, None).expect("explain renders");
+    assert!(explain.contains("INCONCLUSIVE"), "explain={explain}");
+    assert!(
+        explain.contains("coverage: incomplete (supervisor=faulted)"),
+        "explain={explain}"
+    );
+    assert!(
+        explain.contains("coverage incomplete (supervisor=faulted)"),
+        "explain={explain}"
+    );
+
+    // Missed canary receipt also renders incomplete coverage rather than active.
+    cfg.inject_unknown_fd_fault = false;
+    let mut canary_missed =
+        execute_and_build_receipt(&cfg, None, None, None, Expect::Silent, None, false, "10s")
+            .expect("receipt builds");
+    canary_missed.coverage.canary = "missed".to_string();
+    let canary_txt = format_receipt_text(&canary_missed, false);
+    assert!(
+        canary_txt.contains("coverage: incomplete (canary=missed)"),
+        "canary_txt={canary_txt}"
+    );
+    assert!(!canary_txt.contains("coverage: active"), "{canary_txt}");
 
     let _ = fs::remove_dir_all(&dir);
 }

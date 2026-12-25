@@ -63,15 +63,17 @@ over a Unix socket (`systemd-resolved` at
 `/run/systemd/resolve/io.systemd.Resolve` [76], `nscd` at `/run/nscd/socket`,
 or `avahi-daemon` at `/run/avahi-daemon/socket`), a container runtime daemon
 socket (`/run/docker.sock`, `/run/podman/podman.sock`,
-`/run/containerd/containerd.sock`, `/run/crio/crio.sock`), a D-Bus service
-(including `org.freedesktop.resolve1`), or a desktop portal. By default emconr
-refuses and records connects to the three built-in resolver Unix sockets (so
-glibc falls through to UDP port 53 where the name is captured; DNS lookups can
-still leak data [78]) and the four built-in container daemon sockets unless
-explicitly allowed by `allow[].unix_path`. Other Unix socket destinations are
-recorded as possible delegation and should be denied in `EGRESS.toml` when in
-doubt. D-Bus `org.freedesktop.resolve1` remains a documented limit pending a
-separate decision, and `emconr explain` highlights D-Bus hints when observed.
+`/run/containerd/containerd.sock`, `/run/crio/crio.sock`), the system D-Bus
+socket (`/run/dbus/system_bus_socket`, exposing `org.freedesktop.resolve1`
+[100]), a session D-Bus socket, or a desktop portal. By default emconr refuses
+and records connects to the three built-in resolver Unix sockets (so glibc
+falls through to UDP port 53 where the name is captured; DNS lookups can
+still leak data [78]) and the built-in delegation sockets (container daemons
+plus `/run/dbus/system_bus_socket`) unless explicitly allowed by
+`allow[].unix_path`. Other Unix socket destinations are recorded as possible
+delegation and should be denied in `EGRESS.toml` when in doubt. Session D-Bus
+and desktop portals remain documented limits, and `emconr explain` warns when
+session D-Bus or explicitly allowed system D-Bus sockets are contacted.
 
 ### io_uring and other paths
 
@@ -149,9 +151,9 @@ attempts (with `dns_name` unset) rather than dropping them.
 
 ## False-silent corpus
 
-The test suite in `tests/false_silent.rs` guards 15 delegation, suppression,
-and harness-fault paths. Rows 1 to 14 must never yield `silent`; row 15 is a
-documented coverage limit:
+The test suite in `tests/false_silent.rs` guards 16 delegation, suppression,
+and harness-fault paths. Rows 1 to 14 and 16 must never yield `silent`; row 15
+is a documented coverage limit:
 
 | # | Path | Handling |
 | --- | --- | --- |
@@ -165,6 +167,7 @@ documented coverage limit:
 | 10 to 13 | glibc `sendto`/`sendmmsg`, connected `write`, `send` | Trapped and recorded as `dns_query` or `egress` |
 | 14 | `io_uring_setup` [5] [11] | Returns `ENOSYS`; unblocked state yields `inconclusive` (exit 2) |
 | 15 | Beacon firing after scenario ends [51] | Documented in receipt `limits` (use soak mode) |
+| 16 | System D-Bus socket (`/run/dbus/system_bus_socket`, `org.freedesktop.resolve1` [100]) | Refused (`ECONNREFUSED`), `egress`, `undeclared_egress` |
 
 ## Safety rules for emconr itself
 

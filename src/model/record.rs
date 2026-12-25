@@ -54,6 +54,11 @@ fn format_allow_blocks_inner(
     let mut cidrs: BTreeMap<String, CidrEntry> = BTreeMap::new();
     let mut loopbacks: BTreeSet<(u16, Option<Proto>)> = BTreeSet::new();
     let mut unix_paths: BTreeSet<String> = BTreeSet::new();
+    let allocated_fake_ips: BTreeSet<IpAddr> = receipt
+        .fake_ip_map
+        .iter()
+        .filter_map(|m| parse_ip_str(&m.ip))
+        .collect();
 
     let events = &receipt.events;
     for (idx, ev) in events.iter().enumerate() {
@@ -132,7 +137,9 @@ fn format_allow_blocks_inner(
                     }
                 }
                 if let Some(ip) = parsed_ip {
-                    if is_fake_ip(ip) && !hosts.is_empty() {
+                    // Only collapse fake IPs allocated during this run; stale cached
+                    // 198.18.0.0/15 addresses from previous runs must stay explicit CIDRs.
+                    if is_fake_ip(ip) && allocated_fake_ips.contains(&ip) {
                         continue;
                     }
                     let cidr = single_ip_cidr(ip);
@@ -339,7 +346,7 @@ fn toml_str(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::Manifest;
-    use crate::model::event::{DstAddr, Event, EventAction};
+    use crate::model::event::{DstAddr, Event, EventAction, FakeIpMapping};
     use crate::model::receipt::{
         ArgvField, EnvironmentInfo, Receipt, RunInfo, SubjectInfo, SummaryInfo, ToolInfo,
     };
@@ -483,7 +490,10 @@ mod tests {
             },
             process_coverage: ProcessCoverage::FullTree,
             events,
-            fake_ip_map: Vec::new(),
+            fake_ip_map: vec![FakeIpMapping {
+                name: "updates.example.org".to_string(),
+                ip: "198.18.0.10".to_string(),
+            }],
             summary: SummaryInfo {
                 attempts: 4,
                 undeclared: Vec::new(),
@@ -629,5 +639,149 @@ why = "already declared"
         assert_eq!(delta.len(), 1);
         assert!(delta[0].contains("new.example.org"));
         assert!(!delta[0].contains("updates.example.org"));
+    }
+
+    #[test]
+    fn stale_cached_fake_ip_not_in_fake_ip_map_is_emitted_as_cidr() {
+        let receipt = Receipt {
+            schema: "emconr.receipt/v1".to_string(),
+            tool: ToolInfo {
+                name: "emconr".to_string(),
+                version: "0.1.0".to_string(),
+            },
+            run: RunInfo {
+                scenario: None,
+                started_at: "2026-12-25T00:00:00Z".to_string(),
+                duration_ms: 10,
+                mode: vec!["seccomp".to_string(), "sink".to_string()],
+                kernel: "6.18.0".to_string(),
+                arch: "x86_64".to_string(),
+                subject_exit: Some(0),
+                timed_out: false,
+            },
+            subject: SubjectInfo {
+                name: Some("demo".to_string()),
+                path: "demo".to_string(),
+                sha256: "abc".to_string(),
+                interpreter: None,
+                argv: ArgvField::redacted(),
+            },
+            manifest: None,
+            environment: EnvironmentInfo {
+                names_set: Vec::new(),
+                names_removed: Vec::new(),
+            },
+            coverage: Coverage {
+                seccomp: "active".to_string(),
+                io_uring: "blocked".to_string(),
+                sink: "active".to_string(),
+                canary: "observed".to_string(),
+                supervisor: "healthy".to_string(),
+            },
+            process_coverage: ProcessCoverage::FullTree,
+            events: vec![
+                Event {
+                    seq: 1,
+                    t_ms: 1,
+                    pid: 10,
+                    comm: "app".to_string(),
+                    syscall: "sendto".to_string(),
+                    kind: EventKind::DnsQuery,
+                    family: "inet".to_string(),
+                    proto: Some("udp".to_string()),
+                    dst: Some(DstAddr {
+                        ip: "127.0.0.53".to_string(),
+                        port: 53,
+                    }),
+                    dns_name: Some("fresh.example.com".to_string()),
+                    qtype: Some(1),
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: Some(32),
+                    tree_owned: None,
+                    ppid: None,
+                    caller_module: None,
+                    action: EventAction::Faked,
+                    declared: None,
+                },
+                Event {
+                    seq: 2,
+                    t_ms: 2,
+                    pid: 10,
+                    comm: "app".to_string(),
+                    syscall: "connect".to_string(),
+                    kind: EventKind::Egress,
+                    family: "inet".to_string(),
+                    proto: Some("tcp".to_string()),
+                    dst: Some(DstAddr {
+                        ip: "198.18.0.10".to_string(),
+                        port: 443,
+                    }),
+                    dns_name: None,
+                    qtype: None,
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: None,
+                    tree_owned: None,
+                    ppid: None,
+                    caller_module: None,
+                    action: EventAction::Sunk,
+                    declared: None,
+                },
+                Event {
+                    seq: 3,
+                    t_ms: 3,
+                    pid: 10,
+                    comm: "app".to_string(),
+                    syscall: "connect".to_string(),
+                    kind: EventKind::Egress,
+                    family: "inet".to_string(),
+                    proto: Some("tcp".to_string()),
+                    dst: Some(DstAddr {
+                        ip: "198.18.0.99".to_string(),
+                        port: 443,
+                    }),
+                    dns_name: None,
+                    qtype: None,
+                    sni: None,
+                    http_host: None,
+                    unix_path: None,
+                    bytes: None,
+                    tree_owned: None,
+                    ppid: None,
+                    caller_module: None,
+                    action: EventAction::Sunk,
+                    declared: None,
+                },
+            ],
+            fake_ip_map: vec![FakeIpMapping {
+                name: "fresh.example.com".to_string(),
+                ip: "198.18.0.10".to_string(),
+            }],
+            summary: SummaryInfo {
+                attempts: 3,
+                undeclared: vec![],
+                declared_used: vec![],
+            },
+            verdict: Verdict::UndeclaredEgress,
+            workflow: WorkflowResult::not_asserted(),
+            limits: Vec::new(),
+        };
+
+        let blocks = format_allow_blocks_from_receipt(&receipt, false);
+        assert!(
+            blocks.iter().any(|b| b.contains("fresh.example.com")),
+            "expected DNS host block: {blocks:?}"
+        );
+        assert!(
+            !blocks.iter().any(|b| b.contains("198.18.0.10")),
+            "allocated fake IP must collapse: {blocks:?}"
+        );
+        assert!(
+            blocks.iter().any(|b| b.contains("198.18.0.99/32")),
+            "stale cached fake IP not in fake_ip_map must emit /32 CIDR: {blocks:?}"
+        );
     }
 }

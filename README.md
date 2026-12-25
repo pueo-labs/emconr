@@ -13,11 +13,12 @@ declare. Nothing leaves the machine. No root. One static binary.
 > CI outputs, in-supervisor UDP and TCP DNS answering (with source-address
 > rewrite), TLS SNI, HTTP `Host`/absolute-URI, h2c `:authority`, and TFO
 > capture (with domain-fronting mismatch checks), default refusal of built-in
-> refusal of built-in resolver and container delegation Unix sockets,
-> `loopback = "tree"`, CI marker stripping, basename-only `caller_module`
-> attribution, the false-silent and hardening corpora, independent workflow
-> acceptance with path witnesses and server-coverage guards, soak
-> `--summary-interval` summaries, and a read-only-by-default stdio MCP server are
+> resolver, container delegation, and `/run/dbus/system_bus_socket` Unix sockets,
+> Landlock ABI probing, `loopback = "tree"`, CI marker stripping, basename-only
+> `caller_module` attribution, the false-silent, ecosystem adoption, and hardening
+> corpora (including static musl DNS resolution), independent workflow acceptance
+> with path witnesses and server-coverage guards, incomplete-coverage diagnostics,
+> soak `--summary-interval` summaries, and a read-only-by-default stdio MCP server are
 > implemented. Multi-arch CI runs on self-hosted Linux x86_64 and ARM64 runners.
 > Reusable self-hosted CI, static musl release workflow, and AUR packaging files
 > are ready; the optional namespace+smoltcp sink remains deferred. No release

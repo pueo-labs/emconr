@@ -52,6 +52,23 @@ fn all_workflows_use_self_hosted_runners_and_never_cancel_in_progress() {
         count >= 3,
         "expected ci, reusable-check, and release workflows"
     );
+
+    let reusable = fs::read_to_string(wf_dir.join("reusable-check.yml")).expect("read reusable");
+    for key in [
+        "arch:",
+        "intoto:",
+        "sarif_output:",
+        "strict_unused:",
+        "lint:",
+        "jobs:",
+        "fail_fast:",
+        "junit_output:",
+    ] {
+        assert!(
+            reusable.contains(key),
+            "reusable-check.yml missing input {key}"
+        );
+    }
 }
 
 #[test]

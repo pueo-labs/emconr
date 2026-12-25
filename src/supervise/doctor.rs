@@ -18,6 +18,7 @@ pub struct DoctorReport {
     pub process_vm_writev_supported: bool,
     pub ipv6_loopback_available: bool,
     pub close_range_supported: bool,
+    pub landlock_abi: Option<u32>,
     pub yama_ptrace_scope: Option<u32>,
     pub userns_available: bool,
     pub tun_device_exists: bool,
@@ -101,6 +102,21 @@ fn probe_sink_binds() -> bool {
     UdpSocket::bind("127.0.0.1:0").is_ok() && TcpListener::bind("127.0.0.1:0").is_ok()
 }
 
+fn probe_landlock_abi() -> Option<u32> {
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    // SAFETY: Passing NULL attr and 0 size with LANDLOCK_CREATE_RULESET_VERSION
+    // only queries the kernel's highest supported Landlock ABI version.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    if abi > 0 { Some(abi as u32) } else { None }
+}
+
 pub fn run_doctor() -> DoctorReport {
     let kernel = kernel_release();
     let arch = std::env::consts::ARCH.to_string();
@@ -109,6 +125,7 @@ pub fn run_doctor() -> DoctorReport {
     let process_vm_writev_supported = probe_process_vm_writev();
     let ipv6_loopback_available = probe_ipv6_loopback();
     let close_range_supported = probe_close_range();
+    let landlock_abi = probe_landlock_abi();
     let yama_ptrace_scope = read_sysctl_u32("/proc/sys/kernel/yama/ptrace_scope");
     let apparmor_restrict_unprivileged_userns =
         read_sysctl_u32("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
@@ -131,6 +148,7 @@ pub fn run_doctor() -> DoctorReport {
         process_vm_writev_supported,
         ipv6_loopback_available,
         close_range_supported,
+        landlock_abi,
         yama_ptrace_scope,
         userns_available,
         tun_device_exists,

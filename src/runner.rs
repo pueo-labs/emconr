@@ -142,10 +142,11 @@ pub fn execute_and_build_receipt(
             BUILTIN_REFUSED_RESOLVER_SOCKETS.join(", ")
         ),
         format!(
-            "built-in container delegation sockets refused by default: {}",
+            "built-in delegation sockets refused by default: {}",
             BUILTIN_REFUSED_DELEGATION_SOCKETS.join(", ")
         ),
-        "D-Bus org.freedesktop.resolve1 is a documented delegation limit".to_string(),
+        "session D-Bus and desktop portals remain a documented delegation limit (system bus /run/dbus/system_bus_socket refused by default)"
+            .to_string(),
     ];
     if !sink_required {
         limits.push(
@@ -162,6 +163,17 @@ pub fn execute_and_build_receipt(
         limits.push(
             "test-suite run covers test paths, not necessarily the default user flow".to_string(),
         );
+    }
+    if eval.verdict == crate::model::Verdict::Inconclusive {
+        let reasons = out.coverage.failure_reasons(sink_required);
+        let detail = if reasons.is_empty() {
+            "unknown".to_string()
+        } else {
+            reasons.join(", ")
+        };
+        limits.push(format!(
+            "coverage incomplete ({detail}): missing harness coverage cannot prove silence or clean egress"
+        ));
     }
 
     Ok(Receipt {
