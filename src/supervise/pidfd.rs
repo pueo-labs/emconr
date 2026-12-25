@@ -28,19 +28,42 @@ pub fn resolve_tgid(pid: u32) -> io::Result<u32> {
     read_proc_status_u32(pid, "Tgid:")
 }
 
-/// Reads the parent process ID (`PPid`) for `pid` via `/proc/<pid>/status`.
-pub fn read_ppid(pid: u32) -> Option<u32> {
-    read_proc_status_u32(pid, "PPid:").ok()
+fn parse_proc_status_field(line: &str, key: &str) -> Option<u32> {
+    line.strip_prefix(key)?.trim().parse::<u32>().ok()
+}
+
+pub(crate) fn parse_tgid_and_ppid_from_status(tid: u32, status: &str) -> (u32, Option<u32>) {
+    let mut tgid = None;
+    let mut ppid = None;
+    for line in status.lines() {
+        if let Some(v) = parse_proc_status_field(line, "Tgid:") {
+            tgid = Some(v);
+        } else if let Some(v) = parse_proc_status_field(line, "PPid:") {
+            ppid = Some(v);
+        }
+        if tgid.is_some() && ppid.is_some() {
+            break;
+        }
+    }
+    (tgid.unwrap_or(tid), ppid)
+}
+
+/// Reads the thread-group ID (`Tgid`, defaulting to `tid` on error) and parent
+/// process ID (`PPid`) for `tid` in a single `/proc/<tid>/status` read.
+pub fn read_tgid_and_ppid(tid: u32) -> (u32, Option<u32>) {
+    match fs::read_to_string(format!("/proc/{tid}/status")) {
+        Ok(text) => parse_tgid_and_ppid_from_status(tid, &text),
+        Err(_) => (tid, None),
+    }
 }
 
 /// Resolves the basename of the mapped object (e.g. `libc.so.6`, `python3`, or
 /// `[vdso]`) containing `rip` in `/proc/<tgid>/maps`, never returning full
 /// directory paths.
-pub fn resolve_caller_module(pid: u32, rip: u64) -> Option<String> {
+pub fn resolve_caller_module_for_tgid(tgid: u32, rip: u64) -> Option<String> {
     if rip == 0 {
         return None;
     }
-    let tgid = resolve_tgid(pid).unwrap_or(pid);
     let file = fs::File::open(format!("/proc/{tgid}/maps")).ok()?;
     let mut text = String::new();
     file.take(1024 * 1024).read_to_string(&mut text).ok()?;
@@ -440,5 +463,15 @@ mod tests {
         );
         assert_eq!(parse_caller_module_from_maps(maps, 0x7fff_89b0_0100), None);
         assert_eq!(parse_caller_module_from_maps(maps, 0x1000), None);
+    }
+
+    #[test]
+    fn parses_tgid_and_ppid_from_proc_status() {
+        let status = "Name:\tcurl\nPid:\t1679564\nTgid:\t1679558\nPPid:\t1679541\n";
+        assert_eq!(
+            parse_tgid_and_ppid_from_status(1679564, status),
+            (1679558, Some(1679541))
+        );
+        assert_eq!(parse_tgid_and_ppid_from_status(42, ""), (42, None));
     }
 }

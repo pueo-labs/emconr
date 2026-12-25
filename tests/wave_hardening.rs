@@ -981,3 +981,98 @@ fn doctor_reports_new_sink_and_kernel_probes() {
     assert!(txt.contains("close_range:"));
     assert!(txt.contains("ready for unprivileged sink mode: yes"));
 }
+
+#[test]
+fn multithreaded_nscd_probe_and_worker_dns_share_tgid() {
+    let dir = make_temp_dir("mt-tgid");
+    let manifest_path = dir.join("EGRESS.toml");
+    let receipt_path = dir.join("receipt.json");
+
+    let manifest_src = r#"
+version = 1
+
+[[allow]]
+id = "mt-dns"
+host = "mt-dns.example.org"
+ports = [53, 443]
+why = "synthetic multithreaded DNS regression test"
+"#;
+    fs::write(&manifest_path, manifest_src).unwrap();
+
+    let py_code = concat!(
+        "import socket, threading\n",
+        "for _ in range(2):\n",
+        "    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n",
+        "    try: s.connect('/run/nscd/socket')\n",
+        "    except OSError: pass\n",
+        "    finally: s.close()\n",
+        "def worker():\n",
+        "    try: socket.getaddrinfo('mt-dns.example.org', 443, socket.AF_INET)\n",
+        "    except OSError: pass\n",
+        "t = threading.Thread(target=worker)\n",
+        "t.start()\n",
+        "t.join()\n",
+    );
+
+    let out = Command::new(emconr_bin())
+        .args([
+            "run",
+            "--mode",
+            "sink",
+            "--expect",
+            "declared",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--receipt",
+            receipt_path.to_str().unwrap(),
+            "--",
+            "python3",
+            "-c",
+            py_code,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}\nreceipt={}",
+        String::from_utf8_lossy(&out.stderr),
+        fs::read_to_string(&receipt_path).unwrap_or_default()
+    );
+
+    let receipt: Receipt =
+        serde_json::from_str(&fs::read_to_string(&receipt_path).unwrap()).unwrap();
+    assert_eq!(receipt.verdict, Verdict::MatchesDeclared);
+    assert!(
+        receipt.summary.undeclared.is_empty(),
+        "undeclared={:?} events={:?}",
+        receipt.summary.undeclared,
+        receipt.events
+    );
+    assert!(receipt.events.iter().any(|e| {
+        e.kind == EventKind::DelegatedResolver && e.unix_path.as_deref() == Some("/run/nscd/socket")
+    }));
+    assert!(receipt.events.iter().any(|e| {
+        e.kind == EventKind::DnsQuery && e.dns_name.as_deref() == Some("mt-dns.example.org")
+    }));
+
+    let pids: std::collections::BTreeSet<u32> = receipt.events.iter().map(|e| e.pid).collect();
+    assert_eq!(
+        pids.len(),
+        1,
+        "all events from main and worker threads must share one TGID: {:?}",
+        receipt.events
+    );
+
+    let silent_manifest = Manifest::empty(RunMode::Sink, "10s".to_string());
+    let silent_eval = evaluate_verdict(
+        &receipt.events,
+        &receipt.coverage,
+        &silent_manifest,
+        Expect::Silent,
+        true,
+    );
+    assert_eq!(silent_eval.verdict, Verdict::UndeclaredEgress);
+
+    let _ = fs::remove_dir_all(&dir);
+}
