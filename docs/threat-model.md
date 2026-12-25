@@ -61,22 +61,33 @@ daemon already running, a systemd unit) are not.
 A subject can ask another process to make a connection: a resolver helper
 over a Unix socket (`systemd-resolved` at
 `/run/systemd/resolve/io.systemd.Resolve` [76], `nscd` at `/run/nscd/socket`,
-or `avahi-daemon` at `/run/avahi-daemon/socket`), a D-Bus service (including
-`org.freedesktop.resolve1`), a container daemon socket, or a desktop portal.
-By default emconr refuses and records connects to the three built-in resolver
-Unix sockets so glibc falls through to UDP port 53 where the name is captured
-(a DNS lookup itself can leak data [78]). Other Unix socket destinations are
+or `avahi-daemon` at `/run/avahi-daemon/socket`), a container runtime daemon
+socket (`/run/docker.sock`, `/run/podman/podman.sock`,
+`/run/containerd/containerd.sock`, `/run/crio/crio.sock`), a D-Bus service
+(including `org.freedesktop.resolve1`), or a desktop portal. By default emconr
+refuses and records connects to the three built-in resolver Unix sockets (so
+glibc falls through to UDP port 53 where the name is captured; DNS lookups can
+still leak data [78]) and the four built-in container daemon sockets unless
+explicitly allowed by `allow[].unix_path`. Other Unix socket destinations are
 recorded as possible delegation and should be denied in `EGRESS.toml` when in
 doubt. D-Bus `org.freedesktop.resolve1` remains a documented limit pending a
-separate decision.
+separate decision, and `emconr explain` highlights D-Bus hints when observed.
 
 ### io_uring and other paths
 
 io_uring bypasses syscall-based monitoring [11]; emconr blocks its setup
 [5]. TCP Fast Open sends data with `sendto` on an unconnected socket, which
 the filter sees. Raw sockets need `CAP_NET_RAW`, which an unprivileged run
-does not have. Descriptors inherited from the parent are a gap: emconr starts
-the subject with only standard input, output, and error.
+does not have, and nonzero-port non-loopback UDP/RAW `bind` calls are refused
+as `non_loopback_listen`. Netlink (`AF_NETLINK`) continues for interface
+enumeration, whereas exotic socket domains (`AF_VSOCK`, `AF_PACKET`, etc.) are
+refused (`EACCES`) and recorded. When a connection exhibits mismatched TLS SNI
+or HTTP `Host` names against its fake DNS target (domain fronting), every
+observed host must match allowed rules to satisfy `matches_declared`. Scatter/gather
+writes read up to 1024 `iovec` descriptors in bulk via `process_vm_readv` [4].
+Descriptors inherited from the parent are closed or marked `FD_CLOEXEC` via
+`close_range(2)` [95] (with `3..max_fd` fallback): emconr starts the subject
+with only standard input, output, and error.
 
 ### Architecture tricks
 

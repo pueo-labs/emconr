@@ -6,6 +6,7 @@ use crate::model::{manifest::normalize_ip, normalize_unix_path};
 pub enum ParsedSockAddr {
     Inet { ip: IpAddr, port: u16 },
     Unix { path: String, is_abstract: bool },
+    Netlink,
     Unspec,
     Other { family: u16 },
 }
@@ -18,6 +19,7 @@ pub fn parse_sockaddr(bytes: &[u8]) -> Option<ParsedSockAddr> {
     let family = u16::from_ne_bytes([bytes[0], bytes[1]]);
     match family as i32 {
         libc::AF_UNSPEC => Some(ParsedSockAddr::Unspec),
+        libc::AF_NETLINK => Some(ParsedSockAddr::Netlink),
         libc::AF_INET => {
             if bytes.len() < 8 {
                 return None;
@@ -121,6 +123,22 @@ mod tests {
             Some(ParsedSockAddr::Unix {
                 path: "@example.sock".to_string(),
                 is_abstract: true,
+            })
+        );
+    }
+
+    #[test]
+    fn distinguishes_netlink_from_other_exotic_families() {
+        let mut nl = [0u8; 12];
+        nl[0..2].copy_from_slice(&(libc::AF_NETLINK as u16).to_ne_bytes());
+        assert_eq!(parse_sockaddr(&nl), Some(ParsedSockAddr::Netlink));
+
+        let mut vsock = [0u8; 16];
+        vsock[0..2].copy_from_slice(&(libc::AF_VSOCK as u16).to_ne_bytes());
+        assert_eq!(
+            parse_sockaddr(&vsock),
+            Some(ParsedSockAddr::Other {
+                family: libc::AF_VSOCK as u16,
             })
         );
     }

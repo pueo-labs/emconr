@@ -187,6 +187,8 @@ fn fully_populated_receipt_and_manifest_match_json_schemas() {
             unix_path: Some("/run/example.sock".to_string()),
             bytes: Some(128),
             tree_owned: Some(false),
+            ppid: Some(1),
+            caller_module: Some("libc.so.6".to_string()),
             action: EventAction::Sunk,
             declared: Some("rule-1".to_string()),
         }],

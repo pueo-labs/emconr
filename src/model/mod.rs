@@ -4,6 +4,7 @@ pub mod manifest;
 pub mod receipt;
 pub mod record;
 pub mod verdict;
+pub mod verify;
 
 pub use diff::{ReceiptDiff, diff_receipts};
 pub use event::{DstAddr, Event, EventAction, EventKind, FakeIpMapping};
@@ -16,11 +17,12 @@ pub use receipt::{
     InTotoSubject, ManifestInfo, RECEIPT_SCHEMA_V1, Receipt, RunInfo, SubjectInfo, SummaryInfo,
     ToolInfo, sha256_bytes, sha256_file,
 };
-pub use record::generate_starter_manifest;
+pub use record::{format_allow_blocks_from_receipt, generate_starter_manifest};
 pub use verdict::{
     Coverage, PathExercised, ProcessCoverage, Verdict, VerdictEvaluation, WorkflowObservations,
     WorkflowResult, WorkflowStatus, combined_exit_code, evaluate_verdict, evaluate_workflow,
 };
+pub use verify::{ReceiptVerification, VerifyCheck, verify_receipt};
 
 /// Built-in delegating resolver and forwarding Unix sockets that are refused
 /// and recorded by default even when `defaults.unix = "allow"`.
@@ -28,6 +30,16 @@ pub const BUILTIN_REFUSED_RESOLVER_SOCKETS: &[&str] = &[
     "/run/systemd/resolve/io.systemd.Resolve",
     "/run/nscd/socket",
     "/run/avahi-daemon/socket",
+];
+
+/// Built-in container and orchestrator Unix sockets that can delegate egress
+/// outside the supervised process tree and are refused by default unless
+/// explicitly declared via `allow[].unix_path`.
+pub const BUILTIN_REFUSED_DELEGATION_SOCKETS: &[&str] = &[
+    "/run/docker.sock",
+    "/run/podman/podman.sock",
+    "/run/containerd/containerd.sock",
+    "/run/crio/crio.sock",
 ];
 
 /// Resolver sockets whose refusal may fall back to a captured DNS query from
@@ -86,4 +98,35 @@ pub fn is_builtin_resolver_socket(path: &str) -> bool {
 pub fn is_fallback_resolver_socket(path: &str) -> bool {
     let norm = normalize_unix_path(path);
     FALLBACK_CAPABLE_RESOLVER_SOCKETS.iter().any(|s| *s == norm)
+}
+
+/// Returns true if `path` matches one of the built-in container/orchestrator
+/// delegation Unix sockets after path normalization.
+pub fn is_builtin_delegation_socket(path: &str) -> bool {
+    let norm = normalize_unix_path(path);
+    BUILTIN_REFUSED_DELEGATION_SOCKETS
+        .iter()
+        .any(|s| *s == norm)
+}
+
+/// Returns true when the next non-fallback event for `pid` in `rest` is a
+/// `DnsQuery`, tolerating repeated fallback-capable resolver probes (such as
+/// glibc's repeated `/run/nscd/socket` probes) and interleaved events from
+/// other PIDs.
+pub fn followed_by_dns_from_same_pid(rest: &[Event], pid: u32) -> bool {
+    for next in rest {
+        if next.pid != pid {
+            continue;
+        }
+        if next.kind == EventKind::DelegatedResolver
+            && next
+                .unix_path
+                .as_deref()
+                .is_some_and(is_fallback_resolver_socket)
+        {
+            continue;
+        }
+        return next.kind == EventKind::DnsQuery;
+    }
+    false
 }

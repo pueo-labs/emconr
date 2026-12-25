@@ -123,17 +123,24 @@ fn parse_sni_extension(ext: &[u8]) -> Option<String> {
 }
 
 /// Extracts the `Host` header value (port stripped, lowercased) from the start
-/// of an HTTP/1.x request. Returns `None` if input does not look like HTTP/1.x.
+/// of an HTTP/1.x request, or the target authority for HTTP `CONNECT` requests.
+/// Returns `None` if input does not look like HTTP/1.x.
 pub fn parse_http_host(data: &[u8]) -> Option<String> {
     let limit = data.len().min(8_192);
     let head = std::str::from_utf8(&data[..limit]).ok()?;
-    let mut lines = head.split("\r\n");
+    let mut lines = head
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
     let req_line = lines.next()?;
     let mut parts = req_line.split(' ');
     let method = parts.next()?;
-    let _target = parts.next()?;
+    let target = parts.next()?;
     let version = parts.next()?;
-    if !version.starts_with("HTTP/1.") || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+    if method.is_empty()
+        || target.is_empty()
+        || !version.starts_with("HTTP/1.")
+        || !method.bytes().all(|b| b.is_ascii_uppercase())
+    {
         return None;
     }
     for line in lines {
@@ -143,15 +150,19 @@ pub fn parse_http_host(data: &[u8]) -> Option<String> {
         if let Some((name, val)) = line.split_once(':')
             && name.trim().eq_ignore_ascii_case("host")
         {
-            let host = strip_http_port(val.trim());
-            if !host.is_empty()
-                && host.len() <= 253
-                && host.bytes().all(|b| (0x21..=0x7e).contains(&b))
-            {
-                return Some(host.trim_end_matches('.').to_ascii_lowercase());
-            }
-            return None;
+            return normalize_http_host(val.trim());
         }
+    }
+    if method == "CONNECT" {
+        return normalize_http_host(target.trim());
+    }
+    None
+}
+
+fn normalize_http_host(raw: &str) -> Option<String> {
+    let host = strip_http_port(raw);
+    if !host.is_empty() && host.len() <= 253 && host.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Some(host.trim_end_matches('.').to_ascii_lowercase());
     }
     None
 }
@@ -240,6 +251,15 @@ mod tests {
     fn parses_http_host_with_port() {
         let req = b"GET /ping HTTP/1.1\r\nHost: Updates.Example.Org:8080\r\n\r\n";
         assert_eq!(parse_http_host(req).as_deref(), Some("updates.example.org"));
+
+        let connect_req = b"CONNECT ProxyTarget.Example.Com:443 HTTP/1.1\n\n";
+        assert_eq!(
+            parse_http_host(connect_req).as_deref(),
+            Some("proxytarget.example.com")
+        );
+
+        let connect_v6 = b"CONNECT [2001:db8::1]:443 HTTP/1.1\r\n\r\n";
+        assert_eq!(parse_http_host(connect_v6).as_deref(), Some("2001:db8::1"));
     }
 
     #[test]

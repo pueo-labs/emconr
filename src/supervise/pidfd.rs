@@ -1,26 +1,101 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
 
 use libc::{c_int, c_long, socklen_t, stat};
 
-/// Resolves the thread-group ID (TGID) for a kernel task PID via `/proc/<pid>/status`.
-pub fn resolve_tgid(pid: u32) -> io::Result<u32> {
+fn read_proc_status_u32(pid: u32, key: &str) -> io::Result<u32> {
     let path = format!("/proc/{pid}/status");
     let text = fs::read_to_string(path)?;
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("Tgid:") {
-            let tgid = rest
+        if let Some(rest) = line.strip_prefix(key) {
+            let val = rest
                 .trim()
                 .parse::<u32>()
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            return Ok(tgid);
+            return Ok(val);
         }
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        "Tgid line missing in /proc status",
+        format!("{key} line missing in /proc status"),
     ))
+}
+
+/// Resolves the thread-group ID (TGID) for a kernel task PID via `/proc/<pid>/status`.
+pub fn resolve_tgid(pid: u32) -> io::Result<u32> {
+    read_proc_status_u32(pid, "Tgid:")
+}
+
+/// Reads the parent process ID (`PPid`) for `pid` via `/proc/<pid>/status`.
+pub fn read_ppid(pid: u32) -> Option<u32> {
+    read_proc_status_u32(pid, "PPid:").ok()
+}
+
+/// Resolves the basename of the mapped object (e.g. `libc.so.6`, `python3`, or
+/// `[vdso]`) containing `rip` in `/proc/<tgid>/maps`, never returning full
+/// directory paths.
+pub fn resolve_caller_module(pid: u32, rip: u64) -> Option<String> {
+    if rip == 0 {
+        return None;
+    }
+    let tgid = resolve_tgid(pid).unwrap_or(pid);
+    let file = fs::File::open(format!("/proc/{tgid}/maps")).ok()?;
+    let mut text = String::new();
+    file.take(1024 * 1024).read_to_string(&mut text).ok()?;
+    parse_caller_module_from_maps(&text, rip)
+}
+
+pub(crate) fn parse_caller_module_from_maps(maps: &str, rip: u64) -> Option<String> {
+    for line in maps.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(range) = fields.next() else {
+            continue;
+        };
+        let Some((start_s, end_s)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            u64::from_str_radix(start_s, 16),
+            u64::from_str_radix(end_s, 16),
+        ) else {
+            continue;
+        };
+        if rip < start || rip >= end {
+            continue;
+        }
+        // Columns: address perms offset dev inode [pathname]
+        let mut rest = line;
+        for _ in 0..5 {
+            rest = rest.trim_start();
+            let Some(ws) = rest.find(char::is_whitespace) else {
+                rest = "";
+                break;
+            };
+            rest = &rest[ws..];
+        }
+        let raw_path = rest.trim();
+        if raw_path.is_empty() {
+            return None;
+        }
+        let cleaned = raw_path
+            .strip_suffix(" (deleted)")
+            .unwrap_or(raw_path)
+            .trim();
+        if cleaned.starts_with('[') && cleaned.ends_with(']') {
+            return Some(cleaned.to_string());
+        }
+        let base = Path::new(cleaned)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(cleaned);
+        if !base.is_empty() {
+            return Some(base.to_string());
+        }
+        return None;
+    }
+    None
 }
 
 /// Reads the short task command name via `/proc/<pid>/comm`.
@@ -287,7 +362,18 @@ pub fn ensure_bound_loopback(fd: &OwnedFd, domain: c_int) -> io::Result<std::net
         std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0)
     };
     let raw = encode_sockaddr(bind_addr);
-    bind_on_behalf(fd, &raw)?;
+    if let Err(err) = bind_on_behalf(fd, &raw) {
+        if domain == libc::AF_INET6 {
+            // Fall back to `[::]:0` when IPv6 loopback (`::1`) is unavailable on the host.
+            let unspec = encode_sockaddr(std::net::SocketAddr::new(
+                std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+                0,
+            ));
+            bind_on_behalf(fd, &unspec)?;
+        } else {
+            return Err(err);
+        }
+    }
     let local_raw = socket_local_bytes(fd)?;
     match super::sockaddr::parse_sockaddr(&local_raw) {
         Some(super::sockaddr::ParsedSockAddr::Inet { ip, port }) => {
@@ -326,4 +412,33 @@ pub fn sendto_on_behalf(
         return Err(io::Error::last_os_error());
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_caller_module_basename_and_special_mappings_without_paths() {
+        let maps = concat!(
+            "555555554000-555555560000 r-xp 00000000 08:01 123 /usr/bin/python3.12\n",
+            "7f1234500000-7f1234620000 r-xp 00028000 08:01 456 /lib/x86_64-linux-gnu/libc.so.6 (deleted)\n",
+            "7fff89abc000-7fff89abe000 r-xp 00000000 00:00 0                          [vdso]\n",
+            "7fff89b00000-7fff89b10000 rwxp 00000000 00:00 0\n"
+        );
+        assert_eq!(
+            parse_caller_module_from_maps(maps, 0x5555_5555_5000).as_deref(),
+            Some("python3.12")
+        );
+        assert_eq!(
+            parse_caller_module_from_maps(maps, 0x7f12_3451_0000).as_deref(),
+            Some("libc.so.6")
+        );
+        assert_eq!(
+            parse_caller_module_from_maps(maps, 0x7fff_89ab_c100).as_deref(),
+            Some("[vdso]")
+        );
+        assert_eq!(parse_caller_module_from_maps(maps, 0x7fff_89b0_0100), None);
+        assert_eq!(parse_caller_module_from_maps(maps, 0x1000), None);
+    }
 }

@@ -3,10 +3,11 @@ use std::io;
 use std::path::Path;
 
 use crate::model::{
-    ArgvField, BUILTIN_REFUSED_RESOLVER_SOCKETS, EnvironmentInfo, Expect, Manifest, ManifestInfo,
-    RECEIPT_SCHEMA_V1, Receipt, RunInfo, RunMode, SubjectInfo, SummaryInfo, ToolInfo,
-    WorkflowExpect, WorkflowObservations, WorkflowResult, evaluate_verdict, evaluate_workflow,
-    parse_duration, receipt::rfc3339_now_utc, sha256_bytes, sha256_file,
+    ArgvField, BUILTIN_REFUSED_DELEGATION_SOCKETS, BUILTIN_REFUSED_RESOLVER_SOCKETS,
+    EnvironmentInfo, Expect, Manifest, ManifestInfo, RECEIPT_SCHEMA_V1, Receipt, RunInfo, RunMode,
+    SubjectInfo, SummaryInfo, ToolInfo, WorkflowExpect, WorkflowObservations, WorkflowResult,
+    evaluate_verdict, evaluate_workflow, parse_duration, receipt::rfc3339_now_utc, sha256_bytes,
+    sha256_file,
 };
 use crate::supervise::{DnsMode, RunConfig, doctor::kernel_release, run_command};
 
@@ -109,6 +110,10 @@ pub fn execute_and_build_receipt(
         format!(
             "built-in resolver sockets refused by default: {}",
             BUILTIN_REFUSED_RESOLVER_SOCKETS.join(", ")
+        ),
+        format!(
+            "built-in container delegation sockets refused by default: {}",
+            BUILTIN_REFUSED_DELEGATION_SOCKETS.join(", ")
         ),
         "D-Bus org.freedesktop.resolve1 is a documented delegation limit".to_string(),
     ];

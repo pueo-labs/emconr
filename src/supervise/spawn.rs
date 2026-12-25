@@ -11,6 +11,7 @@ use super::pidfd::{pidfd_getfd, pidfd_open};
 const SECCOMP_SET_MODE_FILTER: c_long = 1;
 const SECCOMP_FILTER_FLAG_NEW_LISTENER: u32 = 1 << 3;
 const SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV: u32 = 1 << 5;
+const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 
 #[repr(C)]
 struct SockFprog {
@@ -196,12 +197,19 @@ pub fn spawn_under_seccomp(
                 unsafe { libc::_exit(126) };
             }
         }
-        // Close all inherited descriptors >= 3 except the three child sync pipe ends.
-        for fd in 3..max_fd {
-            if fd != ready_wr_raw && fd != go_rd_raw && fd != exec_err_wr_raw {
-                // SAFETY: Closing inherited descriptors in freshly forked child.
-                unsafe {
-                    let _ = libc::close(fd);
+        // Atomically mark all inherited fds >= 3 (including > max_fd) as O_CLOEXEC
+        // when the kernel supports close_range, falling back to closing 3..max_fd.
+        // SAFETY: close_range with CLOSE_RANGE_CLOEXEC is async-signal-safe and leaves
+        // our sync pipes usable until execve closes them automatically.
+        let cr_rc =
+            unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, CLOSE_RANGE_CLOEXEC) };
+        if cr_rc != 0 {
+            for fd in 3..max_fd {
+                if fd != ready_wr_raw && fd != go_rd_raw && fd != exec_err_wr_raw {
+                    // SAFETY: Closing inherited descriptors in freshly forked child.
+                    unsafe {
+                        let _ = libc::close(fd);
+                    }
                 }
             }
         }

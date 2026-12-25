@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,11 +8,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use emconr::mcp::serve_stdio;
 use emconr::model::{
     Expect, Manifest, ManifestInfo, RunMode, Verdict, combined_exit_code, diff_receipts,
-    generate_starter_manifest, parse_duration, sha256_bytes,
+    generate_starter_manifest, parse_duration, sha256_bytes, sha256_file, verify_receipt,
 };
 use emconr::report::{
-    format_check_markdown, format_diff_markdown, format_diff_text, format_doctor_text,
-    format_explain_event, format_receipt_text, should_use_color,
+    format_check_junit, format_check_markdown, format_check_sarif, format_diff_markdown,
+    format_diff_text, format_doctor_text, format_explain_event, format_receipt_text,
+    format_unused_rules_markdown, format_unused_rules_text, format_verify_text, should_use_color,
 };
 use emconr::runner::{execute_and_build_receipt, load_receipt_file};
 use emconr::supervise::{
@@ -106,6 +107,12 @@ enum Commands {
         #[arg(long)]
         markdown: bool,
         #[arg(long)]
+        sarif: Option<PathBuf>,
+        #[arg(long)]
+        junit: Option<PathBuf>,
+        #[arg(long)]
+        strict_unused: bool,
+        #[arg(long)]
         keep_argv: bool,
         #[arg(long)]
         keep_ci_env: bool,
@@ -153,6 +160,16 @@ enum Commands {
         #[arg(long)]
         markdown: bool,
     },
+    /// Verify a receipt's internal consistency, optional manifest parity, and binary SHA-256
+    Verify {
+        receipt: PathBuf,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Speak MCP JSON-RPC 2.0 over stdio (read-only unless --allow-run)
     Mcp {
         #[arg(long)]
@@ -197,6 +214,12 @@ fn main() -> ExitCode {
             json,
             markdown,
         } => cmd_diff(&old_receipt, &new_receipt, json, markdown),
+        Commands::Verify {
+            receipt,
+            manifest,
+            binary,
+            json,
+        } => cmd_verify(&receipt, manifest.as_deref(), binary.as_deref(), json),
         Commands::Mcp { allow_run } => match serve_stdio(allow_run) {
             Ok(()) => 0,
             Err(e) => {
@@ -242,6 +265,9 @@ fn main() -> ExitCode {
             intoto,
             json,
             markdown,
+            sarif,
+            junit,
+            strict_unused,
             keep_argv,
             keep_ci_env,
         } => cmd_check(CheckArgs {
@@ -251,6 +277,9 @@ fn main() -> ExitCode {
             intoto,
             json,
             markdown,
+            sarif: sarif.as_deref(),
+            junit: junit.as_deref(),
+            strict_unused,
             keep_argv,
             keep_ci_env,
         }),
@@ -635,6 +664,9 @@ struct CheckArgs<'a> {
     intoto: bool,
     json: bool,
     markdown: bool,
+    sarif: Option<&'a Path>,
+    junit: Option<&'a Path>,
+    strict_unused: bool,
     keep_argv: bool,
     keep_ci_env: bool,
 }
@@ -780,14 +812,57 @@ fn cmd_check(args: CheckArgs<'_>) -> i32 {
         if code == 2 || (code == 1 && worst_code == 0) {
             worst_code = code;
         }
-        if quiet_stdout {
-            all_receipts.push(receipt);
-        } else {
+        if !quiet_stdout {
             println!("scenario: {}", sc.name);
             print!("{}", format_receipt_text(&receipt, should_use_color()));
         }
+        all_receipts.push(receipt);
     }
+
+    let unused_allow_rules: Vec<String> = if args.scenario_filter.is_none() {
+        let mut used = BTreeSet::new();
+        for r in &all_receipts {
+            for id in &r.summary.declared_used {
+                used.insert(id.as_str());
+            }
+        }
+        manifest
+            .allow
+            .iter()
+            .filter(|rule| !used.contains(rule.id.as_str()))
+            .map(|rule| rule.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if args.strict_unused && !unused_allow_rules.is_empty() && worst_code == 0 {
+        worst_code = 1;
+    }
+
+    if let Some(sarif_path) = args.sarif {
+        let sarif_out = format_check_sarif(
+            &all_receipts,
+            &args.manifest_path.to_string_lossy(),
+            &unused_allow_rules,
+        );
+        if let Err(e) = write_output_file(sarif_path, &sarif_out) {
+            eprintln!("emconr: failed to write {}: {e}", sarif_path.display());
+            return 2;
+        }
+    }
+    if let Some(junit_path) = args.junit {
+        let junit_out = format_check_junit(&all_receipts);
+        if let Err(e) = write_output_file(junit_path, &junit_out) {
+            eprintln!("emconr: failed to write {}: {e}", junit_path.display());
+            return 2;
+        }
+    }
+
     if args.json {
+        if !unused_allow_rules.is_empty() {
+            eprint!("{}", format_unused_rules_text(&unused_allow_rules));
+        }
         let serialized = if args.intoto {
             let stmts: Vec<_> = all_receipts.into_iter().map(|r| r.wrap_intoto()).collect();
             serde_json::to_string_pretty(&stmts)
@@ -803,6 +878,67 @@ fn cmd_check(args: CheckArgs<'_>) -> i32 {
         }
     } else if args.markdown {
         print!("{}", format_check_markdown(&all_receipts));
+        print!("{}", format_unused_rules_markdown(&unused_allow_rules));
+    } else if !unused_allow_rules.is_empty() {
+        print!("{}", format_unused_rules_text(&unused_allow_rules));
     }
     worst_code
+}
+
+fn write_output_file(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, content)
+}
+
+fn cmd_verify(
+    receipt_path: &Path,
+    manifest_path: Option<&Path>,
+    binary_path: Option<&Path>,
+    json: bool,
+) -> i32 {
+    let receipt = match load_receipt_file(receipt_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("emconr: {e}");
+            return 3;
+        }
+    };
+    let loaded_manifest = match manifest_path {
+        Some(path) => match Manifest::from_file(path) {
+            Ok(pair) => Some(pair),
+            Err(e) => {
+                eprintln!("emconr: {e}");
+                return 3;
+            }
+        },
+        None => None,
+    };
+    let binary_sha = match binary_path {
+        Some(path) => match sha256_file(path) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("emconr: failed to hash {}: {e}", path.display());
+                return 3;
+            }
+        },
+        None => None,
+    };
+    let manifest_ref = loaded_manifest.as_ref().map(|(m, raw)| (m, raw.as_slice()));
+    let verification = verify_receipt(&receipt, manifest_ref, binary_sha.as_deref());
+    if json {
+        match serde_json::to_string_pretty(&verification) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("emconr: failed to serialize verification result: {e}");
+                return 2;
+            }
+        }
+    } else {
+        print!("{}", format_verify_text(&verification));
+    }
+    if verification.valid { 0 } else { 1 }
 }

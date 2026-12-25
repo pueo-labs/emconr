@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use super::event::EventKind;
 use super::manifest::{Proto, RunMode, is_fake_ip, parse_ip_str};
 use super::receipt::Receipt;
-use super::{is_fallback_resolver_socket, normalize_unix_path};
+use super::{followed_by_dns_from_same_pid, is_fallback_resolver_socket, normalize_unix_path};
 
 #[derive(Default)]
 struct HostEntry {
@@ -19,17 +19,10 @@ struct CidrEntry {
     protos: BTreeSet<Proto>,
 }
 
-/// Generates a starter `EGRESS.toml` v1 from a recorded receipt. Every emitted
-/// `[[allow]]` carries `why = "TODO"` so `emconr check` exits 3 until a human
-/// reviewer replaces each placeholder reason.
-pub fn generate_starter_manifest(
-    receipt: &Receipt,
-    subject_name: &str,
-    scenario_name: &str,
-    argv: &[String],
-    mode: RunMode,
-    duration: &str,
-) -> String {
+/// Formats deduplicated `[[allow]]` TOML blocks with `why = "TODO"` for every
+/// non-local destination present in `receipt`. When `undeclared_only` is true,
+/// events that already matched a manifest rule are skipped.
+pub fn format_allow_blocks_from_receipt(receipt: &Receipt, undeclared_only: bool) -> Vec<String> {
     let mut hosts: BTreeMap<String, HostEntry> = BTreeMap::new();
     let mut cidrs: BTreeMap<String, CidrEntry> = BTreeMap::new();
     let mut loopbacks: BTreeSet<(u16, Option<Proto>)> = BTreeSet::new();
@@ -38,6 +31,9 @@ pub fn generate_starter_manifest(
     let events = &receipt.events;
     for (idx, ev) in events.iter().enumerate() {
         if !ev.kind.is_non_local() {
+            continue;
+        }
+        if undeclared_only && ev.declared.is_some() {
             continue;
         }
         let proto = match ev.proto.as_deref() {
@@ -61,9 +57,7 @@ pub fn generate_starter_manifest(
                 if let Some(path) = &ev.unix_path {
                     let norm = normalize_unix_path(path);
                     let fallback_followed = is_fallback_resolver_socket(&norm)
-                        && events.get(idx + 1).is_some_and(|next| {
-                            next.pid == ev.pid && next.kind == EventKind::DnsQuery
-                        });
+                        && followed_by_dns_from_same_pid(&events[idx + 1..], ev.pid);
                     if !fallback_followed {
                         unix_paths.insert(norm);
                     }
@@ -90,21 +84,23 @@ pub fn generate_starter_manifest(
                 }
             }
             EventKind::Egress => {
-                if let Some(name) = ev
-                    .dns_name
-                    .as_deref()
-                    .or(ev.sni.as_deref())
-                    .or(ev.http_host.as_deref())
-                {
-                    let key = normalize_host(name);
-                    if !key.is_empty() {
-                        let entry = hosts.entry(key).or_default();
-                        if let Some(p) = port {
-                            entry.ports.insert(p);
+                let obs_hosts = ev.observed_hosts();
+                if !obs_hosts.is_empty() {
+                    let mut added_host = false;
+                    for name in obs_hosts {
+                        let key = normalize_host(name);
+                        if !key.is_empty() {
+                            let entry = hosts.entry(key).or_default();
+                            if let Some(p) = port {
+                                entry.ports.insert(p);
+                            }
+                            if let Some(pr) = proto {
+                                entry.protos.insert(pr);
+                            }
+                            added_host = true;
                         }
-                        if let Some(pr) = proto {
-                            entry.protos.insert(pr);
-                        }
+                    }
+                    if added_host {
                         continue;
                     }
                 }
@@ -198,6 +194,22 @@ pub fn generate_starter_manifest(
         ];
         allow_blocks.push(lines.join("\n"));
     }
+
+    allow_blocks
+}
+
+/// Generates a starter `EGRESS.toml` v1 from a recorded receipt. Every emitted
+/// `[[allow]]` carries `why = "TODO"` so `emconr check` exits 3 until a human
+/// reviewer replaces each placeholder reason.
+pub fn generate_starter_manifest(
+    receipt: &Receipt,
+    subject_name: &str,
+    scenario_name: &str,
+    argv: &[String],
+    mode: RunMode,
+    duration: &str,
+) -> String {
+    let allow_blocks = format_allow_blocks_from_receipt(receipt, false);
 
     let expect = if allow_blocks.is_empty() {
         "silent"
@@ -327,6 +339,8 @@ mod tests {
                 unix_path: Some("/run/systemd/resolve/io.systemd.Resolve".to_string()),
                 bytes: None,
                 tree_owned: None,
+                ppid: None,
+                caller_module: None,
                 action: EventAction::Denied,
                 declared: None,
             },
@@ -350,6 +364,8 @@ mod tests {
                 unix_path: None,
                 bytes: Some(32),
                 tree_owned: None,
+                ppid: None,
+                caller_module: None,
                 action: EventAction::Faked,
                 declared: None,
             },
@@ -373,6 +389,8 @@ mod tests {
                 unix_path: None,
                 bytes: Some(120),
                 tree_owned: None,
+                ppid: None,
+                caller_module: None,
                 action: EventAction::Sunk,
                 declared: None,
             },
@@ -396,6 +414,8 @@ mod tests {
                 unix_path: None,
                 bytes: None,
                 tree_owned: Some(false),
+                ppid: None,
+                caller_module: None,
                 action: EventAction::Denied,
                 declared: None,
             },

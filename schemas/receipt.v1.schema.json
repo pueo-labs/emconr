@@ -152,6 +152,8 @@
           "unix_path": { "type": ["string", "null"] },
           "bytes": { "type": ["integer", "null"], "minimum": 0 },
           "tree_owned": { "type": ["boolean", "null"] },
+          "ppid": { "type": ["integer", "null"], "minimum": 0 },
+          "caller_module": { "type": ["string", "null"] },
           "action": { "enum": ["denied", "faked", "sunk", "allowed_local"] },
           "declared": { "type": ["string", "null"] }
         }

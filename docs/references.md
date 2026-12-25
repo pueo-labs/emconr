@@ -122,3 +122,7 @@ time). Counts change; treat them as a snapshot.
 90. GitHub Docs, sharing workflows from private repositories and reusing pinned workflows (checked 2026-12-22). https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories
 91. Bullfrog action (`download_agent.sh`, `post.ts` step summary, checked 2026-12-22). https://github.com/bullfrogsec/bullfrog/blob/48c64bce915a545f0911bc9f67aa696f684ac1ea/action/src/post.ts#L53-L117
 92. sandlock `learn` mode documentation (checked 2026-12-22). https://github.com/multikernel/sandlock/blob/ffe7ff2c56e61b12b1194988c53fc97e6a8566d7/docs/learn.md
+93. RFC 1035, Domain Names - Implementation and Specification, Section 4.2.2 (TCP usage). https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2
+94. OASIS Static Analysis Results Interchange Format (SARIF) Version 2.1.0. https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
+95. close_range(2), Linux man-pages (`CLOSE_RANGE_CLOEXEC`). https://man7.org/linux/man-pages/man2/close_range.2.html
+96. proc_pid_maps(5), Linux man-pages (`/proc/[pid]/maps`). https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html

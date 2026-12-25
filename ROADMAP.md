@@ -10,24 +10,30 @@ receipt, needs no root, and nothing leaves the machine.
 
 - Research, design, formats, and JSON Schemas (`schemas/`) are written.
 - Core Rust CLI is implemented (`doctor`, `run`, `check`, `record`, `diff`,
-  `explain`, `demo`, `mcp`):
+  `verify`, `explain`, `demo`, `mcp`):
   hand-written classic BPF filter, seccomp user-notification supervisor,
-  canary self-test, in-supervisor IPv4+IPv6 DNS responder with source-address
-  rewrite (`NXDOMAIN` in `seccomp`; unique `198.18.0.0/15` fake `A` IP and
-  `NODATA` for `AAAA`/`HTTPS`/`SVCB` in `sink`/`both`), unprivileged loopback
-  TCP sink (multi-segment TLS SNI and HTTP `Host` capture, UDP 443 refused by
-  name), built-in refusal of delegating resolver Unix sockets, `loopback =
-  "tree"` with on-behalf `bind`/`listen`/`connect`, non-loopback `listen`
-  refusal, CI marker stripping, fail-closed supervisor fault handling, the
-  15-row false-silent corpus (`tests/false_silent.rs`), resolver matrix tests
+  canary self-test, in-supervisor IPv4+IPv6 UDP and TCP port 53 DNS responder
+  with source-address rewrite (`NXDOMAIN` in `seccomp`; unique `198.18.0.0/15`
+  fake `A` IP and `NODATA` for `AAAA`/`HTTPS`/`SVCB` in `sink`/`both`),
+  unprivileged loopback TCP sink (multi-segment TLS SNI and HTTP `Host`/CONNECT
+  capture with domain-fronting consistency checks, UDP 443 refused by name,
+  poll-based shutdown draining, and wildcard pre-bind correlation), built-in
+  refusal of delegating resolver and container daemon Unix sockets, exotic
+  socket family refusal, `loopback = "tree"` with on-behalf
+  `bind`/`listen`/`connect`, non-loopback `listen` and nonzero-port UDP/RAW
+  `bind` refusal, expanded CI marker stripping, fail-closed supervisor fault
+  handling, the 15-row false-silent corpus (`tests/false_silent.rs`) plus
+  hardening suite (`tests/wave_hardening.rs`), resolver matrix tests
   (`tests/resolver_matrix.rs`), workflow acceptance separation with path
   witnesses and server-coverage checks (`tests/workflow_acceptance.rs`),
   starter manifest recording and local receipt diffing
-  (`tests/record_and_diff.rs`), `EGRESS.toml` parser, receipt v1 JSON writer,
-  `--intoto` Statement wrapper, CI adoption/signing guide
-  (`docs/ci-adoption.md`), soak `--summary-interval` stderr summaries, and
-  read-only-by-default stdio MCP server (`emconr mcp [--allow-run]`), and
-  IPv4-only fallback in the DNS responder and TCP sink.
+  (`tests/record_and_diff.rs`), offline `emconr verify` integrity/parity checks,
+  `EGRESS.toml` parser, receipt v1 JSON writer with basename-only
+  `caller_module` and `ppid` attribution, `--intoto` Statement wrapper, CI
+  adoption/signing guide (`docs/ci-adoption.md`) plus `--sarif`, `--junit`,
+  and `--strict-unused`, soak `--summary-interval` stderr summaries,
+  `verify_receipt` in the read-only-by-default stdio MCP server (`emconr mcp
+  [--allow-run]`), and IPv4-only fallback in the DNS responder and TCP sink.
 - Self-hosted CI runs natively on Linux x86_64 and ARM64.
 - Reusable self-hosted CI workflow (`.github/workflows/reusable-check.yml`),
   static musl release pipeline (`.github/workflows/release.yml`), and AUR
@@ -114,8 +120,9 @@ README status in the same change.
 - eBPF backends: not planned.
 - Windows: research only, after Linux 1.0.
 - macOS: not planned.
-- Library attribution from the instruction pointer: experiment after 1.0,
-  heuristic output only.
+- Library instruction-pointer attribution: experiment after 1.0, heuristic
+  output only (basename-only `caller_module` from `/proc/<tgid>/maps` is
+  already recorded for non-local events).
 
 ## Open research questions
 

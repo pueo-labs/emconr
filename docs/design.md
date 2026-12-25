@@ -1,11 +1,13 @@
 # Design
 
 Status: `seccomp` mode, unprivileged in-supervisor `sink` and `both` modes,
-`doctor`, `run`, `check`, `record`, `diff`, `explain`, `demo`, `mcp`, soak
-periodic summaries, DNS answering with source-address rewrite, built-in
-resolver socket refusal, `loopback = "tree"`, CI marker stripping, and the
-15-row false-silent corpus are implemented. The optional namespace+smoltcp
-sink remains deferred. Bracketed numbers point to [references.md](references.md).
+`doctor`, `run`, `check` (`--sarif`, `--junit`, `--strict-unused`), `record`,
+`diff`, `verify`, `explain`, `demo`, `mcp`, soak periodic summaries, UDP and
+TCP DNS answering [93] with source-address rewrite, built-in resolver and
+container delegation socket refusal, `loopback = "tree"`, CI marker stripping,
+basename-only `caller_module` attribution [96], and the false-silent and
+hardening corpora are implemented. The optional namespace+smoltcp sink remains
+deferred. Bracketed numbers point to [references.md](references.md).
 
 ## Goals
 
@@ -38,36 +40,48 @@ sink remains deferred. Bracketed numbers point to [references.md](references.md)
 4. For each notification the supervisor reads the arguments with
    `process_vm_readv` [4], checks `SECCOMP_IOCTL_NOTIF_ID_VALID` [2], and
    responds:
-   - Built-in delegating resolver and forwarding Unix sockets
+   - Built-in delegating resolver and container delegation Unix sockets
      (`/run/systemd/resolve/io.systemd.Resolve` [76], `/run/nscd/socket`,
-     `/run/avahi-daemon/socket`, including normalized `/var/run/...` paths):
-     refused with `ECONNREFUSED` and recorded as `delegated_resolver` unless
-     explicitly allowed in `EGRESS.toml`.
+     `/run/avahi-daemon/socket`, `/run/docker.sock`, `/run/podman/podman.sock`,
+     `/run/containerd/containerd.sock`, `/run/crio/crio.sock`, including
+     normalized `/var/run/...` paths): refused with `ECONNREFUSED` and
+     recorded as `delegated_resolver` unless explicitly allowed in
+     `EGRESS.toml`.
    - `bind` and `listen` execute on the subject's behalf via `pidfd_getfd`
      (no `CONTINUE`). Loopback listeners started by the subject tree are
-     tracked [79]; non-loopback `listen` calls are refused with `EACCES` and
-     recorded as `non_loopback_listen`.
+     tracked [79]; non-loopback `listen` calls and nonzero-port non-loopback
+     `bind` calls (UDP/RAW) are refused with `EACCES` and recorded as
+     `non_loopback_listen`, while `:0` ephemeral binds stay allowed.
    - Loopback connects (except port 53) under default `loopback = "tree"`
      execute on the subject's behalf only when the destination port was bound
-     inside the subject tree. Outside-tree loopback connects are refused with
+     inside the subject tree (falling back to wildcard `0.0.0.0` / `::`
+     listeners when pre-bound). Outside-tree loopback connects are refused with
      `ECONNREFUSED` and recorded as `delegated_loopback` (or allowed with
      `process_coverage: "client_only"` when explicitly declared).
-   - Other Unix sockets: `CONTINUE`, recorded.
+   - Netlink (`AF_NETLINK`) continues for interface enumeration; other Unix
+     sockets `CONTINUE` and are recorded; exotic non-inet/unix/netlink socket
+     domains (`AF_VSOCK`, `AF_PACKET`, etc.) are refused with `EACCES` and
+     recorded.
    - Descriptor lookup faults and handler panics fail closed to
      `inconclusive` (exit 2) rather than continuing [81].
-   - UDP to port 53 (including loopback port 53), or a send on such a socket:
-     redirected on the subject's own socket to the in-supervisor IPv4+IPv6 UDP
-     responder (no `CONTINUE`), which records the DNS question name and replies
-     immediately (`NXDOMAIN` in `seccomp` mode; unique `198.18.0.0/15` fake `A`
-     address [84] plus `NODATA` for `AAAA`, `HTTPS`, and `SVCB` [85] in `sink`
-     and `both` modes). `recvfrom` and `recvmsg` on redirected sockets rewrite
-     the source address to the original server via `process_vm_writev` so
-     strict resolvers such as c-ares [83] and hickory-resolver accept the reply.
+   - UDP and TCP [93] to port 53 (including loopback port 53), or sends on
+     such sockets: redirected on the subject's own socket to the in-supervisor
+     IPv4+IPv6 DNS responder (no `CONTINUE`, with IPv4-only fallback), which
+     records the DNS question name and replies immediately (`NXDOMAIN` in
+     `seccomp` mode; unique `198.18.0.0/15` fake `A` address [84] plus `NODATA`
+     for `AAAA`, `HTTPS`, and `SVCB` [85] in `sink` and `both` modes). Empty TCP
+     port 53 connects still record as non-silent egress. `recvfrom` and
+     `recvmsg` on redirected UDP sockets rewrite the source address to the
+     original server via `process_vm_writev` so strict resolvers such as
+     c-ares [83] and hickory-resolver accept the reply.
    - Any other non-local destination: in `seccomp` mode, `ECONNREFUSED` for
      `connect` and UDP port 443, fake success for other datagram sends. In
      `sink`/`both` mode, TCP connects redirect to the in-supervisor loopback
-     listener to capture TLS ClientHello SNI and HTTP `Host` before closing,
-     and UDP port 443 is refused by name. Recorded.
+     listener to capture TLS ClientHello SNI and HTTP `Host` (including `CONNECT`
+     authorities) before closing, and UDP port 443 is refused by name. Under
+     `expect = "declared"`, every distinct observed name (`dns_name`, `sni`,
+     `http_host`) must match allowed rules. Recorded with `ppid` and
+     basename-only `caller_module` from `/proc/<tgid>/maps` [96].
 5. When the command exits, or the duration ends, emconr writes the report and
    the receipt.
 
@@ -137,17 +151,21 @@ emconr run [--mode seccomp|sink|both] [--duration 60s] [--summary-interval 1m]
            [--manifest EGRESS.toml] [--receipt emconr-receipt.json] [--intoto]
            [--keep-argv] [--keep-ci-env] [--json] -- <command>...
 emconr check [EGRESS.toml] [--scenario <name>] [--receipt-dir <dir>]
-             [--intoto] [--json] [--markdown] [--keep-argv] [--keep-ci-env]
+             [--intoto] [--json] [--markdown] [--sarif <path>] [--junit <path>]
+             [--strict-unused] [--keep-argv] [--keep-ci-env]
 emconr record [--output EGRESS.toml] -- <command>...
 emconr diff <old.json> <new.json> [--json] [--markdown]
-emconr doctor                       # kernel, seccomp, userns, TUN, canary self-test
-emconr explain <receipt> [event]    # plain-language reading of a receipt
+emconr verify <receipt> [--manifest EGRESS.toml] [--binary <path>] [--json]
+emconr doctor [--json]              # kernel, seccomp, sink, userns, TUN, canary self-test
+emconr explain <receipt> [event]    # plain-language reading, attribution, suggested [[allow]]
 emconr demo                         # bundled noisy fixture for a first look
 emconr mcp [--allow-run]            # stdio MCP server, read-only by default
 ```
 
-`emconr mcp` speaks MCP over stdio [67]. By default it exposes reading and
-explaining receipts and manifests only. Running commands is available only
+`emconr mcp` speaks MCP over stdio [67]. By default it exposes reading,
+verifying, diffing, and explaining receipts and manifests only
+(`doctor`, `verify_receipt`, `explain_receipt`, `inspect_manifest`,
+`diff_receipts`). Running commands is available only
 with `--allow-run`, because running arbitrary commands on request is a larger
 trust decision than reading a file.
 
@@ -167,9 +185,11 @@ a terminal and colors are allowed.
 | `sha2` | Subject binary and manifest digests in receipts. |
 
 Hand-written, small, and fuzzed: the classic BPF program, DNS question
-parsing and answer building, TLS ClientHello SNI parsing, HTTP Host parsing,
-the netlink calls that configure the TUN device, the MCP stdio server, and
-terminal styling.
+parsing and answer building (UDP and TCP [93]), TLS ClientHello SNI parsing,
+HTTP Host parsing, offline receipt verification, SARIF 2.1.0 [94] and JUnit
+XML formatters, `close_range(2)` [95] descriptor sanitization, `/proc/<tgid>/maps`
+[96] basename extraction, the netlink calls that configure the TUN device, the
+MCP stdio server, and terminal styling.
 
 ## Left out on purpose
 

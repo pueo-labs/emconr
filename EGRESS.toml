@@ -24,3 +24,31 @@ expect = "silent"
 [scenario.workflow]
 expect_exit = [0]
 witness_stdout = "EMCON REPORT"
+
+[[scenario]]
+name = "explain-sink-silent"
+run = ["./target/debug/emconr", "explain", "schemas/examples/valid-receipt.json"]
+expect = "silent"
+mode = "sink"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "EMCON REPORT"
+
+[[scenario]]
+name = "verify-silent"
+run = ["./target/debug/emconr", "verify", "schemas/examples/valid-receipt.json"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "receipt verification: VALID"
+
+[[scenario]]
+name = "diff-silent"
+run = ["./target/debug/emconr", "diff", "schemas/examples/valid-receipt.json", "schemas/examples/valid-receipt.json"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "destinations: unchanged"
