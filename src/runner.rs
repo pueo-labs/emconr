@@ -135,7 +135,10 @@ pub fn execute_and_build_receipt(
     let interpreter = detect_shebang_interpreter(&out.resolved_exe);
 
     let mut limits = vec![
-        format!("covers code paths exercised during {dur_str}"),
+        format!(
+            "only paths exercised in this run are covered (elapsed {} ms, configured timeout {dur_str})",
+            out.duration_ms
+        ),
         "beacons firing after the scenario ends are not observed".to_string(),
         format!(
             "built-in resolver sockets refused by default: {}",

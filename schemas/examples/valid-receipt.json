@@ -56,7 +56,7 @@
     "server_coverage_required": false
   },
   "limits": [
-    "covers code paths exercised during 60s",
+    "only paths exercised in this run are covered (elapsed 15 ms, configured timeout 60s)",
     "beacons firing after the scenario ends are not observed",
     "built-in resolver sockets refused by default: /run/systemd/resolve/io.systemd.Resolve, /run/nscd/socket, /run/avahi-daemon/socket"
   ]
