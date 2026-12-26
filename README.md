@@ -120,7 +120,10 @@ comparison.
 - **Record and diff.** `emconr record` emits a starter `EGRESS.toml` with
   `why = "TODO"` on each destination (`check` exits 3 until reviewed).
   `emconr diff` compares two local receipts and reports added or vanished
-  destinations.
+  destinations. Use `emconr explain new.json 1` to inspect event 1 without
+  running the program. A denied DNS query shows an attempt. It does not prove
+  delivery. Check `run.duration_ms` for elapsed time, especially in older
+  receipts whose limits text may show only the configured timeout.
 - **Workflow acceptance and soak.** Optional `[scenario.workflow]` predicates
   keep network observation separate from functional acceptance. `--duration`
   with `--summary-interval` catches timed beacons while writing periodic

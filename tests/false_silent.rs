@@ -526,6 +526,11 @@ fn row_15_receipt_limits_name_post_scenario_beacons() {
     let _ = std::fs::remove_file(&receipt_path);
     assert_eq!(output.status.code(), Some(0));
     let receipt: emconr::model::Receipt = serde_json::from_str(&body).unwrap();
+    let window = format!(
+        "elapsed {} ms, configured timeout 60s",
+        receipt.run.duration_ms
+    );
+    assert!(receipt.limits.iter().any(|line| line.contains(&window)));
     assert!(
         receipt
             .limits

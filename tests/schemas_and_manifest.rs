@@ -69,7 +69,7 @@ fn receipt_example_round_trips_and_matches_schema_keys() {
       "events": [],
       "summary": { "attempts": 0, "undeclared": [], "declared_used": [] },
       "verdict": "silent",
-      "limits": ["covers code paths exercised during 60s"]
+      "limits": ["only paths exercised in this run are covered (elapsed 15 ms, configured timeout 60s)"]
     }"#;
     let r: Receipt = serde_json::from_str(sample).unwrap();
     let stmt = r.wrap_intoto();

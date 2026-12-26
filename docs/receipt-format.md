@@ -59,7 +59,7 @@ bytes.
   },
   "verdict": "undeclared_egress",
   "limits": [
-    "covers code paths exercised during 60 s",
+    "only paths exercised in this run are covered (elapsed 60000 ms, configured timeout 60s)",
     "seccomp mode: names seen as DNS questions, connections to literal addresses only"
   ]
 }
