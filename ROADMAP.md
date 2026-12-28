@@ -50,8 +50,8 @@ receipt, needs no root, and nothing leaves the machine.
 - Reusable public CI workflow (`.github/workflows/reusable-check.yml`), static
   musl release pipeline (`.github/workflows/release.yml`), and AUR packaging
   files (`packaging/aur/`) are written.
-- Optional namespace+smoltcp sink remains deferred. No release tag has been
-  published yet.
+- Optional namespace+smoltcp sink remains deferred. Initial `v0.1.0` static
+  musl release is prepared.
 
 ## Milestones
 
@@ -122,10 +122,11 @@ README status in the same change.
       ([docs/ci-adoption.md](docs/ci-adoption.md)).
 
 ### 11. Packaging
-- [ ] Static musl release binaries with checksums and provenance (workflow
-      `.github/workflows/release.yml` ready; awaiting first `v*` release tag).
+- [x] Static musl release binaries with checksums and provenance (workflow
+      `.github/workflows/release.yml` verified across x86_64 and aarch64 for
+      `v0.1.0`).
 - [ ] AUR package (`packaging/aur/PKGBUILD` and `.SRCINFO` ready; awaiting
-      first `v*` release tag and publication).
+      `v0.1.0` source tarball checksum update and AUR push).
 
 ## Deferred and non-goals
 
