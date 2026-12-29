@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "emconr-network-boundary",
+  "version": "0.1.0",
+  "description": "Portable, evidence-first network-boundary receipt assessment skill and read-only emconr MCP stdio wiring.",
+  "homepage": "https://github.com/pueo-labs/emconr",
+  "repository": "https://github.com/pueo-labs/emconr",
+  "license": "Apache-2.0",
+  "keywords": [
+    "emconr",
+    "egress",
+    "network-boundary",
+    "receipts",
+    "seccomp",
+    "read-only"
+  ],
+  "extensions": {
+    "io.pueo.emconr": {
+      "skill": "../skills/emconr-network-boundary/SKILL.md",
+      "mcp": "mcp.json",
+      "readOnlyDefault": true
+    }
+  }
+}

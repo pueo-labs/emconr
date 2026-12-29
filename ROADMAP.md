@@ -50,6 +50,11 @@ receipt, needs no root, and nothing leaves the machine.
 - Reusable public CI workflow (`.github/workflows/reusable-check.yml`), static
   musl release pipeline (`.github/workflows/release.yml`), and AUR packaging
   files (`packaging/aur/`) are written.
+- Portable evidence-first network-boundary assessment skill
+  (`skills/emconr-network-boundary/SKILL.md`) and optional Agent Plugins 1.1.0
+  manifest (`agent-plugin/plugin.json`, `agent-plugin/mcp.json`) wiring only the
+  existing read-only `emconr mcp` stdio server are added with offline parity
+  tests (`tests/skill_and_plugin.rs`).
 - Optional namespace+smoltcp sink remains deferred. Initial `v0.1.0` static
   musl release is prepared.
 
