@@ -1,6 +1,6 @@
 # Maintainer: pueo-labs maintainers
 pkgname=emconr
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Run a program with the network unplugged, record egress attempts, and compare against EGRESS.toml'
 arch=('x86_64' 'aarch64')

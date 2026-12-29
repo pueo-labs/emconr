@@ -1,6 +1,6 @@
 [package]
 name = "emconr"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Run a program with the network unplugged, record every destination it tries to reach, and compare against EGRESS.toml"
