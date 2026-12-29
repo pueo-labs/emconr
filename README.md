@@ -170,6 +170,7 @@ Windows may follow later; macOS is not planned. See [design](docs/design.md).
 - [docs/use-cases.md](docs/use-cases.md): who would use it and how.
 - [docs/DECISIONS.md](docs/DECISIONS.md): recorded design decisions.
 - [docs/ci-adoption.md](docs/ci-adoption.md): five-minute CI adoption, diff summaries, and in-toto signing examples.
+- [skills/emconr-network-boundary/SKILL.md](skills/emconr-network-boundary/SKILL.md): portable evidence-first network-boundary assessment skill (with optional read-only Agent Plugins 1.1.0 manifest under `agent-plugin/`).
 - [docs/references.md](docs/references.md): every source cited.
 
 ## Contributing
