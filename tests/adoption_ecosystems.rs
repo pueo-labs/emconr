@@ -409,3 +409,152 @@ fn go_test_record_lint_check_and_diff_regression() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn directory_receipt_verification_enforces_integrity_manifest_parity_and_completeness() {
+    let dir = make_temp_dir("verify-dir");
+    let manifest_path = dir.join("EGRESS.toml");
+    fs::write(
+        &manifest_path,
+        concat!(
+            "version = 1\n",
+            "[[scenario]]\n",
+            "name = \"alpha\"\n",
+            "run = [\"python3\", \"-c\", \"print(1)\"]\n",
+            "expect = \"silent\"\n",
+            "[[scenario]]\n",
+            "name = \"beta\"\n",
+            "run = [\"python3\", \"-c\", \"print(2)\"]\n",
+            "expect = \"silent\"\n",
+        ),
+    )
+    .unwrap();
+
+    let receipts_dir = dir.join("receipts");
+    let chk = run_emconr(
+        &dir,
+        &[
+            "check",
+            "--receipt-dir",
+            receipts_dir.to_str().unwrap(),
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(
+        chk.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 1. Complete valid directory verifies cleanly in text and JSON modes.
+    let v_ok = run_emconr(
+        &dir,
+        &[
+            "verify",
+            receipts_dir.to_str().unwrap(),
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(
+        v_ok.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&v_ok.stdout),
+        String::from_utf8_lossy(&v_ok.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&v_ok.stdout)
+            .contains("receipt directory verification: VALID (2 receipt(s) checked)")
+    );
+
+    let v_json = run_emconr(
+        &dir,
+        &[
+            "verify",
+            receipts_dir.to_str().unwrap(),
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(v_json.status.code(), Some(0));
+    let parsed: emconr::model::DirectoryVerification =
+        serde_json::from_slice(&v_json.stdout).expect("parse DirectoryVerification json");
+    assert!(parsed.valid);
+    assert_eq!(parsed.receipts_checked, 2);
+    assert!(parsed.missing_scenarios.is_empty());
+
+    // 2. Passing --binary with a directory exits 3 cleanly.
+    let v_bin = run_emconr(
+        &dir,
+        &[
+            "verify",
+            receipts_dir.to_str().unwrap(),
+            "--binary",
+            emconr_bin(),
+        ],
+        &[],
+    );
+    assert_eq!(v_bin.status.code(), Some(3));
+
+    // 3. Empty directory fails closed (exit 1).
+    let empty_dir = dir.join("empty-receipts");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let v_empty = run_emconr(
+        &dir,
+        &[
+            "verify",
+            empty_dir.to_str().unwrap(),
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(v_empty.status.code(), Some(1));
+
+    // 4. Removing one scenario receipt fails completeness check (exit 1).
+    let beta_path = receipts_dir.join("beta.json");
+    let beta_backup = fs::read_to_string(&beta_path).unwrap();
+    fs::remove_file(&beta_path).unwrap();
+    let v_missing = run_emconr(
+        &dir,
+        &[
+            "verify",
+            receipts_dir.to_str().unwrap(),
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(v_missing.status.code(), Some(1));
+    let parsed_missing: emconr::model::DirectoryVerification =
+        serde_json::from_slice(&v_missing.stdout).expect("parse missing json");
+    assert!(!parsed_missing.valid);
+    assert_eq!(parsed_missing.missing_scenarios, vec!["beta"]);
+
+    // 5. Restoring beta.json with tampered canary coverage fails integrity check (exit 1).
+    fs::write(
+        &beta_path,
+        beta_backup.replace("\"canary\": \"observed\"", "\"canary\": \"missed\""),
+    )
+    .unwrap();
+    let v_tampered = run_emconr(
+        &dir,
+        &[
+            "verify",
+            receipts_dir.to_str().unwrap(),
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(v_tampered.status.code(), Some(1));
+
+    let _ = fs::remove_dir_all(&dir);
+}

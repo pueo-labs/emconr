@@ -54,6 +54,10 @@ fn all_workflows_use_hosted_runners_and_never_cancel_in_progress() {
     let reusable = fs::read_to_string(wf_dir.join("reusable-check.yml")).expect("read reusable");
     for key in [
         "arch:",
+        "release_tag:",
+        "release_sha256:",
+        "doctor:",
+        "verify_receipts:",
         "intoto:",
         "sarif_output:",
         "strict_unused:",
@@ -67,6 +71,26 @@ fn all_workflows_use_hosted_runners_and_never_cancel_in_progress() {
             "reusable-check.yml missing input {key}"
         );
     }
+    assert!(
+        reusable.contains("sha256sum -c -")
+            && reusable.contains("emconr-${INPUT_RELEASE_TAG}-${TARGET}")
+            && reusable.contains("verify .emconr-receipts --manifest"),
+        "reusable-check.yml must enforce digest-pinned release archives matching release.yml and verify receipts"
+    );
+
+    let release_wf = fs::read_to_string(wf_dir.join("release.yml")).expect("read release.yml");
+    assert!(
+        release_wf.contains("PKG=\"emconr-${TAG}-${{ matrix.target }}\""),
+        "release.yml archive layout changed; update reusable-check.yml and docs/ci-adoption.md"
+    );
+
+    let adoption_doc = fs::read_to_string("docs/ci-adoption.md").expect("read docs/ci-adoption.md");
+    assert!(
+        adoption_doc.contains("PKG=\"emconr-${TAG}-${TARGET}\"")
+            && adoption_doc.contains("release_sha256:")
+            && adoption_doc.contains("emconr verify"),
+        "docs/ci-adoption.md must match release.yml archive naming and document digest-pinned adoption"
+    );
 
     let ci_wf = fs::read_to_string(wf_dir.join("ci.yml")).expect("read ci.yml");
     assert!(
