@@ -13,13 +13,13 @@ use emconr::mcp::serve_stdio;
 use emconr::model::{
     Expect, Manifest, ManifestInfo, Receipt, RunMode, Scenario, Verdict, combined_exit_code,
     diff_receipt_maps, diff_receipts, format_delta_allow_blocks, generate_starter_manifest,
-    lint_manifest, parse_duration, sha256_bytes, sha256_file, verify_receipt,
+    lint_manifest, parse_duration, sha256_bytes, sha256_file, verify_receipt, verify_receipt_map,
 };
 use emconr::report::{
     format_check_junit, format_check_markdown, format_check_sarif, format_diff_markdown,
-    format_diff_text, format_dir_diff_markdown, format_dir_diff_text, format_doctor_text,
-    format_explain_event, format_lint_text, format_receipt_text, format_unused_rules_markdown,
-    format_unused_rules_text, format_verify_text, should_use_color,
+    format_diff_text, format_dir_diff_markdown, format_dir_diff_text, format_dir_verify_text,
+    format_doctor_text, format_explain_event, format_lint_text, format_receipt_text,
+    format_unused_rules_markdown, format_unused_rules_text, format_verify_text, should_use_color,
 };
 use emconr::runner::{execute_and_build_receipt, load_receipt_file, load_receipt_map_from_dir};
 use emconr::supervise::{
@@ -183,7 +183,7 @@ enum Commands {
         #[arg(long)]
         markdown: bool,
     },
-    /// Verify a receipt's internal consistency, optional manifest parity, and binary SHA-256
+    /// Verify a receipt file or receipt directory for internal consistency, manifest parity, and optional binary SHA-256
     Verify {
         receipt: PathBuf,
         #[arg(long)]
@@ -1259,13 +1259,6 @@ fn cmd_verify(
     binary_path: Option<&Path>,
     json: bool,
 ) -> i32 {
-    let receipt = match load_receipt_file(receipt_path) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("emconr: {e}");
-            return 3;
-        }
-    };
     let loaded_manifest = match manifest_path {
         Some(path) => match Manifest::from_file(path) {
             Ok(pair) => Some(pair),
@@ -1275,6 +1268,42 @@ fn cmd_verify(
             }
         },
         None => None,
+    };
+    let manifest_ref = loaded_manifest.as_ref().map(|(m, raw)| (m, raw.as_slice()));
+
+    if receipt_path.is_dir() {
+        if binary_path.is_some() {
+            eprintln!("emconr: --binary applies to a single receipt file, not a directory");
+            return 3;
+        }
+        let receipt_map = match load_receipt_map_from_dir(receipt_path) {
+            Ok(map) => map,
+            Err(e) => {
+                eprintln!("emconr: {e}");
+                return 3;
+            }
+        };
+        let verification = verify_receipt_map(&receipt_map, manifest_ref);
+        if json {
+            match serde_json::to_string_pretty(&verification) {
+                Ok(s) => println!("{s}"),
+                Err(e) => {
+                    eprintln!("emconr: failed to serialize verification result: {e}");
+                    return 2;
+                }
+            }
+        } else {
+            print!("{}", format_dir_verify_text(&verification));
+        }
+        return if verification.valid { 0 } else { 1 };
+    }
+
+    let receipt = match load_receipt_file(receipt_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("emconr: {e}");
+            return 3;
+        }
     };
     let binary_sha = match binary_path {
         Some(path) => match sha256_file(path) {
@@ -1286,7 +1315,6 @@ fn cmd_verify(
         },
         None => None,
     };
-    let manifest_ref = loaded_manifest.as_ref().map(|(m, raw)| (m, raw.as_slice()));
     let verification = verify_receipt(&receipt, manifest_ref, binary_sha.as_deref());
     if json {
         match serde_json::to_string_pretty(&verification) {

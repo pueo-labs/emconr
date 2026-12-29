@@ -29,11 +29,12 @@ Statements [62] [64].
    `emconr check --receipt-dir receipts EGRESS.toml` (optionally add `-j 4`,
    `--fail-fast`, `--sarif results.sarif`, `--junit junit.xml`, or
    `--strict-unused`) on every pull request and push.
-5. Optionally compare against the previous baseline receipt or receipt
-   directory and verify offline receipts before signing:
+5. Verify every generated receipt offline against `EGRESS.toml` (single file or
+   whole receipt directory, checking manifest digest, policy parity, and
+   scenario completeness) and optionally diff against a previous baseline:
 
    ```bash
-   emconr verify receipts/recorded.json --manifest EGRESS.toml
+   emconr verify receipts --manifest EGRESS.toml
    emconr diff --markdown baseline-receipts receipts >> "$GITHUB_STEP_SUMMARY"
    ```
 
@@ -56,10 +57,16 @@ by `blisspixel/fitr`.
 
 ## Public reusable CI workflow
 
-Because `pueo-labs/emconr` is public, external repositories can call
-`.github/workflows/reusable-check.yml` directly (pinned by commit SHA or tag)
-[90]. Call it on `ubuntu-24.04` (`arch: x64`) or `ubuntu-24.04-arm`
-(`arch: arm64`):
+Because `pueo-labs/emconr` is public and publishes static musl release archives
+(`v0.1.0` onward, `SHA256SUMS.txt` plus GitHub build provenance), external
+repositories can call `.github/workflows/reusable-check.yml` directly (pinned
+by commit SHA or tag) [90].
+
+**Fastest path (digest-pinned static musl binary, no Rust build on caller CI):**
+pass both `release_tag` and the 64-character `release_sha256` from the release's
+`SHA256SUMS.txt`. The reusable workflow refuses to run if `release_tag` is set
+without `release_sha256`, verifies `sha256sum -c -`, runs `emconr doctor`, runs
+`emconr check`, and runs `emconr verify .emconr-receipts --manifest EGRESS.toml`:
 
 ```yaml
 name: emconr
@@ -70,12 +77,33 @@ on:
 
 jobs:
   egress-gate:
+    uses: pueo-labs/emconr/.github/workflows/reusable-check.yml@v0.1.0
+    with:
+      manifest: EGRESS.toml
+      release_tag: v0.1.0
+      release_sha256: "<64-hex sha256 of emconr-v0.1.0-x86_64-unknown-linux-musl.tar.gz>"
+      arch: x64
+      doctor: true
+      lint: true
+      verify_receipts: true
+      post_summary: true
+```
+
+**Source-build path (omit `release_tag` and `release_sha256`):** builds `emconr`
+from `emconr_ref` with `cargo build --release --locked` before running `doctor`,
+optional `lint --strict`, `check`, and `verify`:
+
+```yaml
+jobs:
+  egress-gate:
     uses: pueo-labs/emconr/.github/workflows/reusable-check.yml@main
     with:
       manifest: EGRESS.toml
       emconr_ref: main
       post_summary: true
       arch: x64
+      doctor: true
+      verify_receipts: true
       lint: false
       jobs: "1"
       fail_fast: false
@@ -85,25 +113,46 @@ jobs:
       strict_unused: false
 ```
 
-The reusable workflow builds `emconr`, optionally runs `emconr lint --strict`
-(`lint: true`), runs `emconr check -j <jobs> --receipt-dir .emconr-receipts --markdown`
-(forwarding `fail_fast`, `intoto`, `sarif_output`, `junit_output`, and
-`strict_unused` when set), and appends the summary table to
-`$GITHUB_STEP_SUMMARY` on the selected `ubuntu-24.04` (`x64`) or
-`ubuntu-24.04-arm` (`arm64`) runner.
-
-Alternatively, once release binaries are published (Milestone 11), workflows can
-pin the static binary download by SHA-256 checksum instead of building from
-source [90] [91]:
+For repositories that need a custom prefetch step (for example `cargo fetch --locked`,
+`go mod download`, or `pip download`) before running `emconr check` in the same job,
+download and verify the static musl release archive directly using the exact published
+archive layout (`emconr-${TAG}-${TARGET}.tar.gz`) [90] [91]:
 
 ```yaml
       - name: Download pinned emconr binary
+        env:
+          TAG: v0.1.0
+          TARGET: x86_64-unknown-linux-musl
+          SHA256: "<64-hex sha256 from SHA256SUMS.txt>"
         run: |
-          curl -fsSL -o emconr.tar.gz "https://github.com/<owner>/emconr/releases/download/<tag>/emconr-x86_64-unknown-linux-musl.tar.gz"
-          echo "<sha256>  emconr.tar.gz" | sha256sum -c -
-          tar -xzf emconr.tar.gz
-          ./emconr check --receipt-dir receipts EGRESS.toml
+          set -euo pipefail
+          PKG="emconr-${TAG}-${TARGET}"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "${PKG}.tar.gz" \
+            "https://github.com/pueo-labs/emconr/releases/download/${TAG}/${PKG}.tar.gz"
+          printf '%s  %s\n' "${SHA256}" "${PKG}.tar.gz" | sha256sum -c -
+          tar -xzf "${PKG}.tar.gz" "${PKG}/emconr"
+          "./${PKG}/emconr" doctor
+          "./${PKG}/emconr" lint --strict EGRESS.toml
+          "./${PKG}/emconr" check --receipt-dir .emconr-receipts EGRESS.toml
+          "./${PKG}/emconr" verify .emconr-receipts --manifest EGRESS.toml
 ```
+
+## Starter manifests by ecosystem
+
+Every starter manifest begins with `emconr record` (which inserts `why = "TODO"`
+for each observed non-local destination) and passes `emconr lint --strict` and
+`emconr check` only after a human reviews each line:
+
+- **Rust (offline test suite):** prefetch with `cargo fetch --locked`, then run
+  `["cargo", "test", "--locked", "--workspace", "--all-targets", "--offline"]`
+  under `expect = "silent"` (or `"declared"` if a positive-control test
+  deliberately probes an external address).
+- **Go (offline test suite):** prefetch with `go mod download`, set
+  `env = { GOPROXY = "off" }`, and run `["go", "test", "-count=1", "./..."]`.
+- **Python (offline test suite):** prefetch wheels with
+  `pip download -d .wheelhouse -r requirements.txt` and install with
+  `--no-index --find-links .wheelhouse`, then run `["python3", "-m", "unittest"]`
+  plus a separate scenario for the CLI entry point (outside `pytest`).
 
 ## Signing in-toto Statements in CI (Milestone 10)
 

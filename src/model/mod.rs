@@ -26,7 +26,10 @@ pub use verdict::{
     Coverage, PathExercised, ProcessCoverage, Verdict, VerdictEvaluation, WorkflowObservations,
     WorkflowResult, WorkflowStatus, combined_exit_code, evaluate_verdict, evaluate_workflow,
 };
-pub use verify::{ReceiptVerification, VerifyCheck, verify_receipt};
+pub use verify::{
+    DirectoryVerification, ReceiptVerification, ScenarioVerification, VerifyCheck, verify_receipt,
+    verify_receipt_map,
+};
 
 /// Built-in delegating resolver and forwarding Unix sockets that are refused
 /// and recorded by default even when `defaults.unix = "allow"`.

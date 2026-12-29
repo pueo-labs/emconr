@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 
 use crate::model::{
-    DirectoryDiff, EventKind, LintReport, LintSeverity, Receipt, ReceiptDiff, ReceiptVerification,
-    Verdict, WorkflowStatus, format_allow_blocks_from_receipt,
+    DirectoryDiff, DirectoryVerification, EventKind, LintReport, LintSeverity, Receipt,
+    ReceiptDiff, ReceiptVerification, Verdict, WorkflowStatus, format_allow_blocks_from_receipt,
 };
 use crate::supervise::doctor::DoctorReport;
 
@@ -321,6 +321,40 @@ pub fn format_verify_text(v: &ReceiptVerification) -> String {
     }
     for warn in &v.warnings {
         out.push_str(&format!("  [WARN] {warn}\n"));
+    }
+    out
+}
+
+pub fn format_dir_verify_text(v: &DirectoryVerification) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "receipt directory verification: {} ({} receipt(s) checked)\n",
+        if v.valid { "VALID" } else { "INVALID" },
+        v.receipts_checked
+    ));
+    for entry in &v.scenarios {
+        let status = if entry.verification.valid {
+            "VALID"
+        } else {
+            "INVALID"
+        };
+        out.push_str(&format!("  [{status}] scenario '{}'\n", entry.scenario));
+        for check in &entry.verification.checks {
+            if !check.passed {
+                out.push_str(&format!("    [FAIL] {}: {}\n", check.name, check.detail));
+            }
+        }
+        for warn in &entry.verification.warnings {
+            out.push_str(&format!("    [WARN] {warn}\n"));
+        }
+    }
+    for missing in &v.missing_scenarios {
+        out.push_str(&format!(
+            "  [FAIL] missing receipt for manifest scenario '{missing}'\n"
+        ));
+    }
+    if v.receipts_checked == 0 {
+        out.push_str("  [FAIL] receipt directory contains no receipt JSON files\n");
     }
     out
 }

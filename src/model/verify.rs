@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Expect, Manifest};
@@ -17,6 +19,21 @@ pub struct ReceiptVerification {
     pub checks: Vec<VerifyCheck>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioVerification {
+    pub scenario: String,
+    pub verification: ReceiptVerification,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryVerification {
+    pub valid: bool,
+    pub receipts_checked: usize,
+    pub scenarios: Vec<ScenarioVerification>,
+    pub missing_scenarios: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 /// Performs offline integrity and policy verification on a parsed receipt,
@@ -284,6 +301,55 @@ pub fn verify_receipt(
     }
 }
 
+/// Verifies every receipt in a scenario-keyed directory map, failing closed on
+/// an empty map, any invalid receipt, or any manifest scenario missing a
+/// corresponding receipt when `manifest_opt` is provided.
+pub fn verify_receipt_map(
+    receipts: &BTreeMap<String, Receipt>,
+    manifest_opt: Option<(&Manifest, &[u8])>,
+) -> DirectoryVerification {
+    let mut scenarios = Vec::with_capacity(receipts.len());
+    let mut errors = Vec::new();
+    let mut missing_scenarios = Vec::new();
+
+    if receipts.is_empty() {
+        errors.push("receipt directory contains no receipt JSON files".to_string());
+    }
+
+    for (name, receipt) in receipts {
+        let verification = verify_receipt(receipt, manifest_opt, None);
+        if !verification.valid {
+            for err in &verification.errors {
+                errors.push(format!("scenario '{name}': {err}"));
+            }
+        }
+        scenarios.push(ScenarioVerification {
+            scenario: name.clone(),
+            verification,
+        });
+    }
+
+    if let Some((manifest, _)) = manifest_opt {
+        for sc in &manifest.scenario {
+            if !receipts.contains_key(&sc.name) {
+                missing_scenarios.push(sc.name.clone());
+                errors.push(format!(
+                    "manifest scenario '{}' has no receipt in directory",
+                    sc.name
+                ));
+            }
+        }
+    }
+
+    DirectoryVerification {
+        valid: errors.is_empty(),
+        receipts_checked: receipts.len(),
+        scenarios,
+        missing_scenarios,
+        errors,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +614,63 @@ expect = "silent"
         assert!(verify_receipt(&wrong_named, Some((&manifest, manifest_raw)), None).valid);
         wrong_named.run.scenario = Some("other".to_string());
         assert!(!verify_receipt(&wrong_named, Some((&manifest, manifest_raw)), None).valid);
+    }
+
+    #[test]
+    fn verify_receipt_map_enforces_non_empty_and_manifest_scenario_completeness() {
+        let manifest_raw = br#"
+version = 1
+[[scenario]]
+name = "s1"
+run = ["true"]
+expect = "silent"
+
+[[scenario]]
+name = "s2"
+run = ["true"]
+expect = "silent"
+"#;
+        let manifest = Manifest::parse_toml(std::str::from_utf8(manifest_raw).unwrap()).unwrap();
+        let sha = sha256_bytes(manifest_raw);
+
+        // 1. Empty map fails closed.
+        let empty: BTreeMap<String, Receipt> = BTreeMap::new();
+        let v_empty = verify_receipt_map(&empty, Some((&manifest, manifest_raw)));
+        assert!(!v_empty.valid);
+        assert_eq!(v_empty.receipts_checked, 0);
+        assert_eq!(v_empty.missing_scenarios, vec!["s1", "s2"]);
+
+        // 2. Partial directory (missing s2) fails closed.
+        let mut r1 = sample_receipt();
+        r1.run.scenario = Some("s1".to_string());
+        r1.manifest = Some(ManifestInfo {
+            path: "EGRESS.toml".to_string(),
+            sha256: sha.clone(),
+        });
+        let mut partial = BTreeMap::new();
+        partial.insert("s1".to_string(), r1.clone());
+        let v_partial = verify_receipt_map(&partial, Some((&manifest, manifest_raw)));
+        assert!(!v_partial.valid);
+        assert_eq!(v_partial.missing_scenarios, vec!["s2"]);
+
+        // 3. Complete valid directory passes.
+        let mut r2 = sample_receipt();
+        r2.run.scenario = Some("s2".to_string());
+        r2.manifest = Some(ManifestInfo {
+            path: "EGRESS.toml".to_string(),
+            sha256: sha,
+        });
+        let mut complete = partial;
+        complete.insert("s2".to_string(), r2);
+        let v_ok = verify_receipt_map(&complete, Some((&manifest, manifest_raw)));
+        assert!(v_ok.valid, "{v_ok:?}");
+        assert_eq!(v_ok.receipts_checked, 2);
+        assert!(v_ok.missing_scenarios.is_empty());
+
+        // 4. Tampering one receipt fails the whole directory verification.
+        complete.get_mut("s2").unwrap().coverage.canary = "missed".to_string();
+        let v_bad = verify_receipt_map(&complete, Some((&manifest, manifest_raw)));
+        assert!(!v_bad.valid);
+        assert!(v_bad.errors.iter().any(|e| e.contains("scenario 's2'")));
     }
 }

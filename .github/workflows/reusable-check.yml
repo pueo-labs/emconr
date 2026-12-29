@@ -9,10 +9,20 @@ on:
         type: string
         default: EGRESS.toml
       emconr_ref:
-        description: Git ref (tag or commit SHA) of pueo-labs/emconr to build
+        description: Git ref (tag or commit SHA) of pueo-labs/emconr to build when release_tag is empty
         required: false
         type: string
         default: main
+      release_tag:
+        description: Optional published emconr release tag (for example v0.1.0) to fetch a digest-pinned static musl binary instead of building from source
+        required: false
+        type: string
+        default: ""
+      release_sha256:
+        description: Required 64-hex SHA-256 digest of emconr-<release_tag>-<target>.tar.gz when release_tag is set
+        required: false
+        type: string
+        default: ""
       post_summary:
         description: Append Markdown summary table to GITHUB_STEP_SUMMARY
         required: false
@@ -23,6 +33,16 @@ on:
         required: false
         type: string
         default: x64
+      doctor:
+        description: Run emconr doctor before checking scenarios to verify host seccomp and canary readiness
+        required: false
+        type: boolean
+        default: true
+      verify_receipts:
+        description: Run emconr verify on the generated receipt directory against the manifest after check
+        required: false
+        type: boolean
+        default: true
       intoto:
         description: Wrap saved receipts as in-toto Statement v1
         required: false
@@ -59,6 +79,9 @@ on:
         type: string
         default: ""
 
+permissions:
+  contents: read
+
 jobs:
   emconr-check:
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -68,7 +91,48 @@ jobs:
         with:
           path: caller
 
+      - name: Download digest-pinned static musl release binary
+        if: inputs.release_tag != ''
+        env:
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_RELEASE_SHA256: ${{ inputs.release_sha256 }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_ARCH" in
+            x64) TARGET="x86_64-unknown-linux-musl" ;;
+            arm64) TARGET="aarch64-unknown-linux-musl" ;;
+            *)
+              echo "invalid arch input: $INPUT_ARCH (expected x64 or arm64)" >&2
+              exit 3
+              ;;
+          esac
+          if ! printf '%s' "$INPUT_RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "invalid release_tag input: $INPUT_RELEASE_TAG" >&2
+            exit 3
+          fi
+          if ! printf '%s' "$INPUT_RELEASE_SHA256" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "release_sha256 must be a 64-character hex SHA-256 digest when release_tag is set" >&2
+            exit 3
+          fi
+          PKG="emconr-${INPUT_RELEASE_TAG}-${TARGET}"
+          ARCHIVE="${PKG}.tar.gz"
+          URL="https://github.com/pueo-labs/emconr/releases/download/${INPUT_RELEASE_TAG}/${ARCHIVE}"
+          STAGE="$GITHUB_WORKSPACE/emconr-release"
+          mkdir -p "$STAGE" "$GITHUB_WORKSPACE/emconr-bin"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$STAGE/$ARCHIVE" "$URL"
+          (cd "$STAGE" && printf '%s  %s\n' "${INPUT_RELEASE_SHA256,,}" "$ARCHIVE" | sha256sum -c -)
+          tar -C "$STAGE" -xzf "$STAGE/$ARCHIVE" "${PKG}/emconr"
+          install -m 0755 "$STAGE/${PKG}/emconr" "$GITHUB_WORKSPACE/emconr-bin/emconr"
+
+      - name: Guard against orphan release_sha256 without release_tag
+        if: inputs.release_tag == '' && inputs.release_sha256 != ''
+        run: |
+          echo "release_sha256 requires release_tag to be set" >&2
+          exit 3
+
       - name: Checkout emconr
+        if: inputs.release_tag == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: pueo-labs/emconr
@@ -76,17 +140,25 @@ jobs:
           path: emconr-src
 
       - name: Install Rust toolchain
+        if: inputs.release_tag == ''
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Build emconr
+        if: inputs.release_tag == ''
         working-directory: emconr-src
-        run: cargo build --release --locked
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          mkdir -p "$GITHUB_WORKSPACE/emconr-bin"
+          install -m 0755 target/release/emconr "$GITHUB_WORKSPACE/emconr-bin/emconr"
 
       - name: Run emconr check
         working-directory: caller
         env:
           INPUT_MANIFEST: ${{ inputs.manifest }}
           INPUT_POST_SUMMARY: ${{ inputs.post_summary }}
+          INPUT_DOCTOR: ${{ inputs.doctor }}
+          INPUT_VERIFY_RECEIPTS: ${{ inputs.verify_receipts }}
           INPUT_INTOTO: ${{ inputs.intoto }}
           INPUT_SARIF_OUTPUT: ${{ inputs.sarif_output }}
           INPUT_STRICT_UNUSED: ${{ inputs.strict_unused }}
@@ -95,14 +167,19 @@ jobs:
           INPUT_FAIL_FAST: ${{ inputs.fail_fast }}
           INPUT_JUNIT_OUTPUT: ${{ inputs.junit_output }}
         run: |
-          EMCONR="$GITHUB_WORKSPACE/emconr-src/target/release/emconr"
+          set -euo pipefail
+          EMCONR="$GITHUB_WORKSPACE/emconr-bin/emconr"
           if ! printf '%s' "$INPUT_JOBS" | grep -Eq '^[1-9][0-9]*$'; then
             echo "invalid jobs input: $INPUT_JOBS" >&2
             exit 3
           fi
+          if [ "$INPUT_DOCTOR" = "true" ]; then
+            "$EMCONR" doctor
+          fi
           if [ "$INPUT_LINT" = "true" ]; then
             "$EMCONR" lint --strict "$INPUT_MANIFEST"
           fi
+          rm -rf .emconr-receipts
           mkdir -p .emconr-receipts
           ARGS=(check -j "$INPUT_JOBS" --receipt-dir .emconr-receipts)
           if [ "$INPUT_INTOTO" = "true" ]; then
@@ -125,4 +202,7 @@ jobs:
             "$EMCONR" "${ARGS[@]}" "$INPUT_MANIFEST" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             "$EMCONR" "${ARGS[@]}" "$INPUT_MANIFEST"
+          fi
+          if [ "$INPUT_VERIFY_RECEIPTS" = "true" ]; then
+            "$EMCONR" verify .emconr-receipts --manifest "$INPUT_MANIFEST"
           fi
