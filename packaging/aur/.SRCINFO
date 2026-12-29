@@ -1,6 +1,6 @@
 pkgbase = emconr
 	pkgdesc = Run a program with the network unplugged, record egress attempts, and compare against EGRESS.toml
-	pkgver = 0.1.0
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://github.com/pueo-labs/emconr
 	arch = x86_64
@@ -8,7 +8,7 @@ pkgbase = emconr
 	license = Apache-2.0
 	makedepends = cargo
 	depends = glibc
-	source = emconr-0.1.0.tar.gz::https://github.com/pueo-labs/emconr/archive/refs/tags/v0.1.0.tar.gz
+	source = emconr-0.2.0.tar.gz::https://github.com/pueo-labs/emconr/archive/refs/tags/v0.2.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = emconr

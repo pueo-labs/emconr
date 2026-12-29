@@ -55,8 +55,9 @@ receipt, needs no root, and nothing leaves the machine.
   manifest (`agent-plugin/plugin.json`, `agent-plugin/mcp.json`) wiring only the
   existing read-only `emconr mcp` stdio server are added with offline parity
   tests (`tests/skill_and_plugin.rs`).
-- Optional namespace+smoltcp sink remains deferred. Initial `v0.1.0` static
-  musl release is prepared.
+- Optional namespace+smoltcp sink remains deferred. Static musl release `v0.2.0`
+  is prepared (adding digest-pinned reusable CI mode, directory receipt
+  verification, and the portable skill and Agent Plugins 1.1.0 manifest).
 
 ## Milestones
 
@@ -129,9 +130,9 @@ README status in the same change.
 ### 11. Packaging
 - [x] Static musl release binaries with checksums and provenance (workflow
       `.github/workflows/release.yml` verified across x86_64 and aarch64 for
-      `v0.1.0`).
-- [ ] AUR package (`packaging/aur/PKGBUILD` and `.SRCINFO` ready; awaiting
-      `v0.1.0` source tarball checksum update and AUR push).
+      `v0.1.0` and updated for `v0.2.0`).
+- [ ] AUR package (`packaging/aur/PKGBUILD` and `.SRCINFO` updated for
+      `v0.2.0`; awaiting source tarball checksum update and AUR push).
 
 ## Deferred and non-goals
 

@@ -6,7 +6,7 @@ emconr runs a program with the network unplugged but pretending to work,
 records every host it tries to reach, and fails CI on anything you did not
 declare. Nothing leaves the machine. No root. One static binary.
 
-> **Status: `v0.1.0` initial release.** `seccomp` mode, unprivileged
+> **Status: `v0.2.0` release.** `seccomp` mode, unprivileged
 > in-supervisor `sink` and `both` modes (`doctor`, `run`, `check`, `record`,
 > `diff`, `lint`, `verify`, `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt
 > v1, `--intoto` wrapping, SARIF 2.1.0 / JUnit XML / `--strict-unused` / `-j`
@@ -20,8 +20,10 @@ declare. Nothing leaves the machine. No root. One static binary.
 > with path witnesses and server-coverage guards, incomplete-coverage diagnostics,
 > soak `--summary-interval` summaries, and a read-only-by-default stdio MCP server are
 > implemented. Multi-arch CI runs on GitHub-hosted Ubuntu 24.04 Linux x86_64 and
-> ARM64 runners. Reusable CI, static musl release workflow (`v0.1.0`), and AUR
-> packaging files are ready; the optional namespace+smoltcp sink remains deferred.
+> ARM64 runners. Digest-pinned reusable CI, portable evidence-first network-boundary
+> skill and optional Agent Plugins 1.1.0 manifest, directory receipt verification,
+> static musl release workflow (`v0.2.0`), and AUR packaging files are ready; the
+> optional namespace+smoltcp sink remains deferred.
 
 Recorded session against synthetic documentation targets (binary path
 shortened to `./emconr`):

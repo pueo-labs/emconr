@@ -7,7 +7,7 @@ receipt. A wrong `silent` verdict is the worst possible bug.
 
 ## Current stage
 
-Initial `v0.1.0` release preparation. `seccomp`, unprivileged in-supervisor `sink`,
+`v0.2.0` release preparation. `seccomp`, unprivileged in-supervisor `sink`,
 and `both` modes (`doctor`, `run`, `check`, `record`, `diff`, `lint`, `verify`,
 `explain`, `demo`, `mcp`), `EGRESS.toml` v1, receipt v1, `--intoto` wrapping,
 SARIF 2.1.0 / JUnit XML / `--strict-unused` / `-j` CI outputs, in-supervisor
@@ -20,10 +20,11 @@ ecosystem adoption corpora (including static musl DNS checks), independent
 workflow acceptance with path witnesses and server-coverage guards, soak
 `--summary-interval` summaries, a read-only-by-default stdio MCP server, and
 native Linux x86_64/ARM64 GitHub-hosted CI (`ubuntu-24.04` / `ubuntu-24.04-arm`),
-reusable check workflow, static musl release workflow, and AUR packaging files are
-implemented. Optional namespace+smoltcp sink remains deferred, and AUR push
-awaits the `v0.1.0` source tarball checksum. Do not describe unbuilt features as
-working.
+reusable check workflow (with digest-pinned release mode and directory receipt
+verification), portable assessment skill and optional Agent Plugins 1.1.0
+manifest, static musl release workflow, and AUR packaging files are implemented.
+Optional namespace+smoltcp sink remains deferred, and AUR push awaits the
+`v0.2.0` source tarball checksum. Do not describe unbuilt features as working.
 
 ## Layout and seams (planned)
 
