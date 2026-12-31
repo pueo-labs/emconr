@@ -138,3 +138,24 @@ pub fn followed_by_dns_from_same_pid(rest: &[Event], pid: u32) -> bool {
     }
     false
 }
+
+/// Returns true when `argv` invokes a common test runner whose coverage may
+/// differ from an installed executable's ordinary user workflow.
+pub fn looks_like_test_suite(argv: &[String]) -> bool {
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    let prog = std::path::Path::new(first)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first);
+    let second = argv.get(1).map(String::as_str);
+    match (prog, second) {
+        ("cargo" | "go" | "npm", Some("test")) => true,
+        ("pytest" | "py.test", _) => true,
+        ("python" | "python3", Some("-m")) => {
+            matches!(argv.get(2).map(String::as_str), Some("pytest" | "unittest"))
+        }
+        _ => false,
+    }
+}

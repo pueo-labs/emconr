@@ -106,3 +106,31 @@ fn bundled_manifests_validate_strictly() {
         m.validate(true).expect("strict validation must pass");
     }
 }
+
+#[test]
+fn dependabot_config_tracks_cargo_and_github_actions_daily() {
+    let path = Path::new(".github/dependabot.yml");
+    let text = fs::read_to_string(path).expect("read .github/dependabot.yml");
+    assert!(
+        text.contains("version: 2"),
+        ".github/dependabot.yml must declare version: 2"
+    );
+    assert!(
+        text.contains("package-ecosystem: \"cargo\""),
+        ".github/dependabot.yml must configure cargo updates"
+    );
+    assert!(
+        text.contains("package-ecosystem: \"github-actions\""),
+        ".github/dependabot.yml must configure github-actions updates"
+    );
+    assert_eq!(
+        text.matches("directory: \"/\"").count(),
+        2,
+        ".github/dependabot.yml must set directory: \"/\" for both ecosystems"
+    );
+    assert_eq!(
+        text.matches("interval: \"daily\"").count(),
+        2,
+        ".github/dependabot.yml must schedule daily updates for both ecosystems"
+    );
+}

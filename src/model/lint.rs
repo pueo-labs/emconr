@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::manifest::{AllowRule, Cidr, Expect, LoopbackPolicy, Manifest, Proto};
 use super::receipt::Receipt;
-use super::{is_builtin_delegation_socket, is_builtin_resolver_socket, normalize_unix_path};
+use super::{
+    is_builtin_delegation_socket, is_builtin_resolver_socket, looks_like_test_suite,
+    normalize_unix_path,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +73,29 @@ pub fn lint_manifest(manifest: &Manifest, receipts: &[Receipt]) -> LintReport {
             scenario: None,
             message: "manifest defines no [[scenario]] entries".to_string(),
         });
+    } else {
+        if manifest
+            .scenario
+            .iter()
+            .all(|sc| looks_like_test_suite(&sc.run))
+        {
+            findings.push(LintFinding {
+                severity: LintSeverity::Info,
+                code: "test-suite-only-scenarios".to_string(),
+                rule_id: None,
+                scenario: None,
+                message: "all scenarios invoke test runners; add an installed-executable user workflow scenario with [scenario.workflow] witnesses".to_string(),
+            });
+        }
+        if manifest.scenario.iter().all(|sc| sc.workflow.is_none()) {
+            findings.push(LintFinding {
+                severity: LintSeverity::Info,
+                code: "no-workflow-acceptance".to_string(),
+                rule_id: None,
+                scenario: None,
+                message: "no scenario defines [scenario.workflow] acceptance witnesses; runs are observation-only and do not verify functional success".to_string(),
+            });
+        }
     }
 
     if manifest.allow.is_empty() {
@@ -324,6 +350,9 @@ why = "synthetic v6"
 name = "s"
 run = ["true"]
 expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
 "#,
         )
         .unwrap();
@@ -332,6 +361,33 @@ expect = "silent"
         assert_eq!(rep.errors, 0);
         assert_eq!(rep.warnings, 0);
         assert_eq!(rep.info, 0);
+    }
+
+    #[test]
+    fn flags_test_suite_only_and_observation_only_manifests_as_info() {
+        let m = Manifest::parse_toml(
+            r#"
+version = 1
+[[scenario]]
+name = "unit-tests"
+run = ["cargo", "test", "--locked", "--offline"]
+expect = "silent"
+"#,
+        )
+        .unwrap();
+        let rep = lint_manifest(&m, &[]);
+        assert!(rep.valid);
+        assert_eq!(rep.errors, 0);
+        assert_eq!(rep.warnings, 0);
+        assert_eq!(rep.info, 2);
+        let codes: Vec<_> = rep.findings.iter().map(|f| f.code.as_str()).collect();
+        assert!(codes.contains(&"test-suite-only-scenarios"), "{codes:?}");
+        assert!(codes.contains(&"no-workflow-acceptance"), "{codes:?}");
+        assert!(
+            rep.findings
+                .iter()
+                .all(|f| f.severity == LintSeverity::Info)
+        );
     }
 
     #[test]

@@ -558,3 +558,229 @@ fn directory_receipt_verification_enforces_integrity_manifest_parity_and_complet
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn installed_executable_user_workflows_cover_first_launch_offline_denied_and_cancel() {
+    let dir = make_temp_dir("user-workflows");
+    let src = dir.join("localtool.rs");
+    let bin = dir.join("localtool");
+    let input_doc = dir.join("note.txt");
+    let state_file = dir.join("state.json");
+    fs::write(&input_doc, "local-first note content\n").unwrap();
+
+    fs::write(
+        &src,
+        r#"
+use std::env;
+use std::fs;
+use std::net::ToSocketAddrs;
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("init") => {
+            let state = &args[1];
+            let doc = &args[2];
+            let body = fs::read_to_string(doc).expect("read doc");
+            fs::write(state, format!("{{\"bytes\":{}}}\n", body.len())).expect("write state");
+            println!("WORKFLOW=first_launch_ok");
+        }
+        Some("offline") => {
+            let state = &args[1];
+            let body = fs::read_to_string(state).expect("read state");
+            assert!(body.contains("bytes"));
+            println!("WORKFLOW=offline_ok");
+        }
+        Some("update") => {
+            if args.iter().any(|a| a == "--cancel") {
+                println!("WORKFLOW=update_cancelled");
+                return;
+            }
+            match ("updates.example.org.", 443).to_socket_addrs() {
+                Ok(_) => {
+                    println!("WORKFLOW=unexpected_network");
+                    std::process::exit(9);
+                }
+                Err(_) => {
+                    println!("WORKFLOW=denied_network_graceful");
+                }
+            }
+        }
+        _ => std::process::exit(2),
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let build = Command::new("rustc")
+        .args(["--edition", "2021", "-o"])
+        .arg(&bin)
+        .arg(&src)
+        .output()
+        .expect("compile installed CLI executable");
+    assert!(
+        build.status.success(),
+        "rustc stderr={}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let manifest_path = dir.join("EGRESS.toml");
+    let manifest_body = format!(
+        r#"version = 1
+
+[subject]
+name = "localtool"
+
+[defaults]
+loopback = "tree"
+duration = "15s"
+mode = "seccomp"
+
+[[allow]]
+id = "explicit-update-opt-in"
+host = "updates.example.org"
+ports = [443]
+proto = "tcp"
+why = "Explicit user-requested update check via 'localtool update'"
+
+[[scenario]]
+name = "first-launch"
+run = ["{bin}", "init", "{state}", "{doc}"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_file = "{state}"
+witness_stdout = "WORKFLOW=first_launch_ok"
+unchanged_files = ["{doc}"]
+
+[[scenario]]
+name = "offline-operation"
+run = ["{bin}", "offline", "{state}"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "WORKFLOW=offline_ok"
+unchanged_files = ["{doc}"]
+
+[[scenario]]
+name = "denied-network-opt-in"
+run = ["{bin}", "update"]
+expect = "declared"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "WORKFLOW=denied_network_graceful"
+fallback_stdout = "WORKFLOW=unexpected_network"
+
+[[scenario]]
+name = "opt-in-cancelled"
+run = ["{bin}", "update", "--cancel"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+witness_stdout = "WORKFLOW=update_cancelled"
+"#,
+        bin = bin.display(),
+        state = state_file.display(),
+        doc = input_doc.display(),
+    );
+    fs::write(&manifest_path, &manifest_body).unwrap();
+
+    // 1. Lint reports zero errors, zero warnings, and zero adoption info gaps.
+    let lint_out = run_emconr(
+        &dir,
+        &[
+            "lint",
+            "--strict",
+            "--json",
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(
+        lint_out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&lint_out.stdout),
+        String::from_utf8_lossy(&lint_out.stderr)
+    );
+    let lint_report: emconr::model::LintReport =
+        serde_json::from_slice(&lint_out.stdout).expect("parse lint json");
+    assert!(lint_report.valid);
+    assert_eq!(lint_report.errors, 0);
+    assert_eq!(lint_report.warnings, 0);
+    assert_eq!(lint_report.info, 0, "findings={:?}", lint_report.findings);
+
+    // 2. Run all four ordinary user workflows and emit per-scenario receipts.
+    let receipts_dir = dir.join("receipts");
+    let chk = run_emconr(
+        &dir,
+        &[
+            "check",
+            "--strict-unused",
+            "--receipt-dir",
+            receipts_dir.to_str().unwrap(),
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(
+        chk.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 3. Verify all 4 receipts offline against the manifest (including workflow parity).
+    let ver = run_emconr(
+        &dir,
+        &[
+            "verify",
+            receipts_dir.to_str().unwrap(),
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(
+        ver.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&ver.stdout),
+        String::from_utf8_lossy(&ver.stderr)
+    );
+    let parsed: emconr::model::DirectoryVerification =
+        serde_json::from_slice(&ver.stdout).expect("parse DirectoryVerification");
+    assert!(parsed.valid, "{parsed:?}");
+    assert_eq!(parsed.receipts_checked, 4);
+    assert!(parsed.missing_scenarios.is_empty());
+
+    // 4. Confirm the opt-in-cancelled scenario was silent and denied-network-opt-in matched declared.
+    let cancelled: Receipt = serde_json::from_str(
+        &fs::read_to_string(receipts_dir.join("opt-in-cancelled.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cancelled.verdict, Verdict::Silent);
+    assert_eq!(
+        cancelled.workflow.status,
+        emconr::model::WorkflowStatus::Passed
+    );
+
+    let denied_opt_in: Receipt = serde_json::from_str(
+        &fs::read_to_string(receipts_dir.join("denied-network-opt-in.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(denied_opt_in.verdict, Verdict::MatchesDeclared);
+    assert_eq!(
+        denied_opt_in.workflow.status,
+        emconr::model::WorkflowStatus::Passed
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

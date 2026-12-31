@@ -55,10 +55,11 @@ subject process.
 
 ### Read-Only Commands (Safe Offline, No Subject Execution)
 
-- `emconr verify <receipt> [--manifest EGRESS.toml] [--binary <path>] [--json]`
-  Checks internal schema consistency, monotonic event numbering, coverage
-  integrity, optional manifest digest and verdict parity, and optional binary
-  SHA-256.
+- `emconr verify <receipt-or-dir> [--manifest EGRESS.toml] [--binary <path>] [--json]`
+  Checks internal schema consistency, monotonic event numbering, coverage and
+  workflow acceptance consistency, optional manifest digest, verdict/workflow
+  parity, scenario completeness (for receipt directories), and optional binary
+  SHA-256 (for single receipts).
 - `emconr diff <old> <new> [--json | --markdown]`
   Compares canonical non-local destinations between two local receipts (or two
   receipt directories) and reports added and vanished destinations.
@@ -67,11 +68,12 @@ subject process.
   (including limits and attribution metadata).
 - `emconr lint [EGRESS.toml] [--strict] [--json] [--receipt-dir <dir>]`
   Runs static policy hygiene checks on `EGRESS.toml` without executing any
-  scenario.
+  scenario (including informational flags when a manifest covers only test
+  runners or omits `[scenario.workflow]` acceptance witnesses).
 - `emconr mcp`
   Starts the existing read-only-by-default stdio MCP server (`doctor`,
   `explain_receipt`, `inspect_manifest`, `diff_receipts`, `lint_manifest`,
-  `verify_receipt`).
+  `verify_receipt` for both single receipts and receipt directories).
 
 ### Launching a Subject Process (Explicit User Permission Required)
 
@@ -131,7 +133,9 @@ Apply these rules to every report:
    never claim host-wide enforcement, and never claim protection beyond the
    measured kernel, active `run.mode` (`seccomp`, `sink`, `both`), elapsed
    duration, `process_coverage`, and `limits`. Any `inconclusive` verdict (exit
-   code `2`) means incomplete harness coverage and is never a clean pass.
+   code `2`) means incomplete harness coverage and is never a clean pass. Report
+   Windows and macOS coverage as separate native qualification rather than
+   extrapolating Linux receipts.
 5. **Preserve privacy and redaction.** Receipts store metadata only (no payload
    bytes and no environment values) and keep `subject.argv = "redacted"` by
    default. Do not pass `--keep-argv` unless explicitly requested and reviewed.

@@ -41,13 +41,23 @@ Statements [62] [64].
 ## Caveats for test suites as scenarios
 
 - A test suite exercises test paths, not necessarily the default user flow.
-  Receipts note this explicitly in `limits` when running common test runners.
+  Receipts note this explicitly in `limits` when running common test runners,
+  and `emconr lint` emits `test-suite-only-scenarios` and
+  `no-workflow-acceptance` info findings when a manifest exercises only test
+  runners or omits `[scenario.workflow]` predicates.
 - `pytest` sets `PYTEST_CURRENT_TEST` itself, and some libraries disable
   telemetry when that variable is present [80]. Keep a separate scenario for
-  the default user command when a repository ships a CLI or service.
+  the installed executable's ordinary user workflows (first launch, offline
+  operation, denied network handling, and explicit update or cloud opt-in and
+  cancellation where relevant) paired with `[scenario.workflow]` functional
+  witnesses (`expect_exit`, `witness_stdout`, `witness_file`,
+  `unchanged_files`).
 - Outside-tree loopback services (for example local model servers) are refused
   under default `loopback = "tree"` [79] and marked `client_only` when
   explicitly declared.
+- Linux receipts prove only what ran on Linux under healthy harness coverage.
+  Report Windows and macOS coverage as separate native qualification rather
+  than extrapolating Linux receipts.
 
 ## First-adopter rollout order
 

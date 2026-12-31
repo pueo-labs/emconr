@@ -643,3 +643,199 @@ fn unsupported_os_kernel_diagnostic_reports_honestly_without_false_pass() {
     let expected_code = if ready { 0 } else { 2 };
     assert_eq!(doctor_out.status.code(), Some(expected_code));
 }
+
+#[test]
+fn mcp_verify_receipt_directory_parity_and_tampered_workflow_guards() {
+    let dir = make_temp_dir("mcp-dir-verify");
+    let manifest_path = dir.join("EGRESS.toml");
+    let manifest_raw = concat!(
+        "version = 1\n",
+        "[[scenario]]\n",
+        "name = \"first-launch\"\n",
+        "run = [\"python3\", \"-c\", \"print('READY=ok')\"]\n",
+        "expect = \"silent\"\n",
+        "[scenario.workflow]\n",
+        "expect_exit = [0]\n",
+        "witness_stdout = \"READY=ok\"\n",
+        "[[scenario]]\n",
+        "name = \"offline-run\"\n",
+        "run = [\"python3\", \"-c\", \"print('OFFLINE=ok')\"]\n",
+        "expect = \"silent\"\n",
+        "[scenario.workflow]\n",
+        "expect_exit = [0]\n",
+        "witness_stdout = \"OFFLINE=ok\"\n",
+    );
+    fs::write(&manifest_path, manifest_raw).expect("write manifest");
+
+    let receipts_dir = dir.join("receipts");
+    let chk = Command::new(emconr_bin())
+        .args(["check", "--receipt-dir"])
+        .arg(&receipts_dir)
+        .arg(&manifest_path)
+        .output()
+        .expect("run emconr check");
+    assert_eq!(
+        chk.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let mut child = Command::new(emconr_bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn emconr mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let mut send = |req: Value| -> Value {
+        let line = serde_json::to_string(&req).unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+        let mut resp = String::new();
+        stdout.read_line(&mut resp).unwrap();
+        serde_json::from_str(&resp).expect("valid JSON-RPC response")
+    };
+
+    // 1. Valid directory: CLI verify --json == MCP verify_receipt.
+    let cli_ok = Command::new(emconr_bin())
+        .args(["verify", "--json"])
+        .arg(&receipts_dir)
+        .arg("--manifest")
+        .arg(&manifest_path)
+        .output()
+        .expect("run cli verify dir ok");
+    assert_eq!(cli_ok.status.code(), Some(0));
+    let cli_ok_val: Value = serde_json::from_slice(&cli_ok.stdout).expect("parse cli ok json");
+
+    let mcp_ok = send(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_receipt",
+            "arguments": {
+                "path": receipts_dir.to_str().unwrap(),
+                "manifest_path": manifest_path.to_str().unwrap()
+            }
+        }
+    }));
+    assert_eq!(mcp_ok["result"]["isError"], false);
+    let mcp_ok_val: Value =
+        serde_json::from_str(mcp_ok["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("parse mcp ok json");
+    assert_eq!(mcp_ok_val, cli_ok_val);
+    assert_eq!(mcp_ok_val["valid"], true);
+    assert_eq!(mcp_ok_val["receipts_checked"], 2);
+
+    // 2. binary_path on a directory is rejected cleanly.
+    let mcp_bin_err = send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_receipt",
+            "arguments": {
+                "path": receipts_dir.to_str().unwrap(),
+                "binary_path": emconr_bin()
+            }
+        }
+    }));
+    assert_eq!(mcp_bin_err["result"]["isError"], true);
+    assert!(
+        mcp_bin_err["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not a directory")
+    );
+
+    // 3. Tampering workflow status to passed+fallback fails both CLI and MCP identically.
+    let first_path = receipts_dir.join("first-launch.json");
+    let first_orig = fs::read_to_string(&first_path).expect("read first-launch.json");
+    let first_forged = first_orig.replace(
+        "\"path_exercised\": \"intended\"",
+        "\"path_exercised\": \"fallback\"",
+    );
+    assert_ne!(first_orig, first_forged);
+    fs::write(&first_path, &first_forged).expect("write forged workflow receipt");
+
+    let cli_forged = Command::new(emconr_bin())
+        .args(["verify", "--json"])
+        .arg(&receipts_dir)
+        .arg("--manifest")
+        .arg(&manifest_path)
+        .output()
+        .expect("run cli verify forged");
+    assert_eq!(cli_forged.status.code(), Some(1));
+    let cli_forged_val: Value =
+        serde_json::from_slice(&cli_forged.stdout).expect("parse cli forged json");
+
+    let mcp_forged = send(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_receipt",
+            "arguments": {
+                "path": receipts_dir.to_str().unwrap(),
+                "manifest_path": manifest_path.to_str().unwrap()
+            }
+        }
+    }));
+    assert_eq!(mcp_forged["result"]["isError"], false);
+    let mcp_forged_val: Value =
+        serde_json::from_str(mcp_forged["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("parse mcp forged json");
+    assert_eq!(mcp_forged_val, cli_forged_val);
+    assert_eq!(mcp_forged_val["valid"], false);
+
+    // 4. Missing scenario receipt fails completeness identically in CLI and MCP.
+    fs::remove_file(&first_path).expect("remove first-launch.json");
+    let cli_missing = Command::new(emconr_bin())
+        .args(["verify", "--json"])
+        .arg(&receipts_dir)
+        .arg("--manifest")
+        .arg(&manifest_path)
+        .output()
+        .expect("run cli verify missing");
+    assert_eq!(cli_missing.status.code(), Some(1));
+    let cli_missing_val: Value =
+        serde_json::from_slice(&cli_missing.stdout).expect("parse cli missing json");
+
+    let mcp_missing = send(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_receipt",
+            "arguments": {
+                "path": receipts_dir.to_str().unwrap(),
+                "manifest_path": manifest_path.to_str().unwrap()
+            }
+        }
+    }));
+    assert_eq!(mcp_missing["result"]["isError"], false);
+    let mcp_missing_val: Value = serde_json::from_str(
+        mcp_missing["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .expect("parse mcp missing json");
+    assert_eq!(mcp_missing_val, cli_missing_val);
+    assert_eq!(mcp_missing_val["valid"], false);
+    assert_eq!(
+        mcp_missing_val["missing_scenarios"],
+        json!(["first-launch"])
+    );
+
+    drop(send);
+    drop(stdin);
+    let status = child.wait().expect("wait emconr mcp");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}
