@@ -596,7 +596,7 @@ fn main() {
                 println!("WORKFLOW=update_cancelled");
                 return;
             }
-            match ("updates.example.org", 443).to_socket_addrs() {
+            match ("updates.example.org.", 443).to_socket_addrs() {
                 Ok(_) => {
                     println!("WORKFLOW=unexpected_network");
                     std::process::exit(9);
