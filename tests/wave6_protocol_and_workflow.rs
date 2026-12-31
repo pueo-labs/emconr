@@ -371,7 +371,19 @@ expect = "declared"
     assert_eq!(risky_non_strict.status.code(), Some(0));
     let report: LintReport = serde_json::from_slice(&risky_non_strict.stdout).unwrap();
     assert!(report.warnings >= 4);
-    assert_eq!(report.info, 1);
+    assert_eq!(report.info, 2);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "builtin-delegation-allowed")
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "no-workflow-acceptance")
+    );
 
     let risky_strict = Command::new(emconr_bin())
         .args(["lint", "--strict"])

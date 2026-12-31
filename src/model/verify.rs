@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::manifest::{Expect, Manifest};
 use super::receipt::{RECEIPT_SCHEMA_V1, Receipt, sha256_bytes};
-use super::verdict::{Verdict, evaluate_verdict};
+use super::verdict::{PathExercised, Verdict, WorkflowStatus, evaluate_verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyCheck {
@@ -169,7 +169,47 @@ pub fn verify_receipt(
         ),
     );
 
-    // 7 & 8. Optional manifest digest & verdict re-evaluation.
+    // 7. Workflow acceptance internal consistency.
+    let wf = &receipt.workflow;
+    let workflow_ok = match wf.status {
+        WorkflowStatus::Passed => {
+            wf.path_exercised == PathExercised::Intended
+                && wf.unchanged_verified != Some(false)
+                && (!wf.server_coverage_required
+                    || (wf.server_coverage_met == Some(true) && coverage_healthy))
+        }
+        WorkflowStatus::NotAsserted => {
+            wf.path_exercised == PathExercised::NotAsserted && !wf.server_coverage_required
+        }
+        WorkflowStatus::Failed => {
+            matches!(
+                wf.path_exercised,
+                PathExercised::Fallback | PathExercised::Absent
+            )
+        }
+    };
+    record_check(
+        "workflow_consistency",
+        workflow_ok,
+        if workflow_ok {
+            format!(
+                "workflow.status={} path_exercised={}",
+                wf.status.as_str(),
+                wf.path_exercised.as_str()
+            )
+        } else {
+            format!(
+                "inconsistent workflow result: status={} path_exercised={} unchanged_verified={:?} server_coverage_required={} server_coverage_met={:?} coverage_healthy={coverage_healthy}",
+                wf.status.as_str(),
+                wf.path_exercised.as_str(),
+                wf.unchanged_verified,
+                wf.server_coverage_required,
+                wf.server_coverage_met
+            )
+        },
+    );
+
+    // 8 & 9. Optional manifest digest, verdict re-evaluation, and workflow parity.
     if let Some((manifest, raw)) = manifest_opt {
         let actual_sha = sha256_bytes(raw);
         if let Some(ref mi) = receipt.manifest {
@@ -192,14 +232,14 @@ pub fn verify_receipt(
             );
         }
 
-        let scenario_expect = receipt
+        let matched_scenario = receipt
             .run
             .scenario
             .as_deref()
-            .and_then(|name| manifest.scenario.iter().find(|s| s.name == name))
-            .map(|s| s.expect);
+            .and_then(|name| manifest.scenario.iter().find(|s| s.name == name));
+        let scenario_expect = matched_scenario.map(|s| s.expect);
         if let Some(name) = receipt.run.scenario.as_deref()
-            && scenario_expect.is_none()
+            && matched_scenario.is_none()
         {
             warnings.push(format!(
                 "scenario '{name}' not found in manifest; inferring expect from verdict"
@@ -274,9 +314,35 @@ pub fn verify_receipt(
                 )
             },
         );
+
+        if let Some(sc) = matched_scenario
+            && let Some(expected_wf) = &sc.workflow
+        {
+            let wf_parity_ok = receipt.workflow.status != WorkflowStatus::NotAsserted
+                && receipt.workflow.server_coverage_required == expected_wf.require_server_coverage;
+            record_check(
+                "manifest_workflow_parity",
+                wf_parity_ok,
+                if wf_parity_ok {
+                    format!(
+                        "scenario '{}' workflow acceptance evaluated (status={})",
+                        sc.name,
+                        receipt.workflow.status.as_str()
+                    )
+                } else {
+                    format!(
+                        "scenario '{}' requires [scenario.workflow] acceptance (require_server_coverage={}) but receipt recorded status={} server_coverage_required={}",
+                        sc.name,
+                        expected_wf.require_server_coverage,
+                        receipt.workflow.status.as_str(),
+                        receipt.workflow.server_coverage_required
+                    )
+                },
+            );
+        }
     }
 
-    // 9. Optional subject binary digest check.
+    // 10. Optional subject binary digest check.
     if let Some(expected_bin_sha) = binary_sha256 {
         let bin_ok = receipt.subject.sha256 == expected_bin_sha;
         record_check(
@@ -672,5 +738,71 @@ expect = "silent"
         let v_bad = verify_receipt_map(&complete, Some((&manifest, manifest_raw)));
         assert!(!v_bad.valid);
         assert!(v_bad.errors.iter().any(|e| e.contains("scenario 's2'")));
+    }
+
+    #[test]
+    fn rejects_forged_workflow_status_and_missing_manifest_workflow_assertion() {
+        // 1. Passed workflow with fallback path is inconsistent.
+        let mut forged_fallback = sample_receipt();
+        forged_fallback.workflow.status = WorkflowStatus::Passed;
+        forged_fallback.workflow.path_exercised = PathExercised::Fallback;
+        let v_fb = verify_receipt(&forged_fallback, None, None);
+        assert!(!v_fb.valid);
+        assert!(
+            v_fb.checks
+                .iter()
+                .any(|c| c.name == "workflow_consistency" && !c.passed)
+        );
+
+        // 2. Passed workflow with unchanged_verified=false is inconsistent.
+        let mut forged_unchanged = sample_receipt();
+        forged_unchanged.workflow.status = WorkflowStatus::Passed;
+        forged_unchanged.workflow.path_exercised = PathExercised::Intended;
+        forged_unchanged.workflow.unchanged_verified = Some(false);
+        assert!(!verify_receipt(&forged_unchanged, None, None).valid);
+
+        // 3. Passed workflow requiring server coverage without met=true fails.
+        let mut forged_srv = sample_receipt();
+        forged_srv.workflow.status = WorkflowStatus::Passed;
+        forged_srv.workflow.path_exercised = PathExercised::Intended;
+        forged_srv.workflow.server_coverage_required = true;
+        forged_srv.workflow.server_coverage_met = Some(false);
+        assert!(!verify_receipt(&forged_srv, None, None).valid);
+
+        // 4. Manifest scenario with [scenario.workflow] rejects receipt whose
+        //    workflow status was stripped back to not_asserted.
+        let manifest_raw = br#"
+version = 1
+[[scenario]]
+name = "s1"
+run = ["true"]
+expect = "silent"
+
+[scenario.workflow]
+expect_exit = [0]
+require_server_coverage = true
+"#;
+        let manifest = Manifest::parse_toml(std::str::from_utf8(manifest_raw).unwrap()).unwrap();
+        let mut stripped = sample_receipt();
+        stripped.manifest = Some(ManifestInfo {
+            path: "EGRESS.toml".to_string(),
+            sha256: sha256_bytes(manifest_raw),
+        });
+        let v_stripped = verify_receipt(&stripped, Some((&manifest, manifest_raw)), None);
+        assert!(!v_stripped.valid);
+        assert!(
+            v_stripped
+                .checks
+                .iter()
+                .any(|c| c.name == "manifest_workflow_parity" && !c.passed)
+        );
+
+        // 5. Consistent passed workflow with matching server coverage passes.
+        stripped.workflow.status = WorkflowStatus::Passed;
+        stripped.workflow.path_exercised = PathExercised::Intended;
+        stripped.workflow.server_coverage_required = true;
+        stripped.workflow.server_coverage_met = Some(true);
+        let v_ok = verify_receipt(&stripped, Some((&manifest, manifest_raw)), None);
+        assert!(v_ok.valid, "{v_ok:?}");
     }
 }

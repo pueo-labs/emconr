@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::model::{
     Manifest, diff_receipt_maps, diff_receipts, lint_manifest, sha256_file, verify_receipt,
+    verify_receipt_map,
 };
 use crate::report::format_explain_event;
 use crate::runner::{load_receipt_file, load_receipt_map_from_dir, run_named_scenario};
@@ -256,7 +257,7 @@ fn list_tools(allow_run: bool) -> Vec<Value> {
         }),
         json!({
             "name": "verify_receipt",
-            "description": "Verify a local receipt JSON file (or in-toto Statement) for internal consistency, optional manifest parity, and binary SHA-256.",
+            "description": "Verify a local receipt JSON file (or in-toto Statement) or a receipt directory for internal consistency, optional manifest parity, and binary SHA-256.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -458,16 +459,39 @@ fn handle_tools_call(id: Value, params: &Value, allow_run: bool) -> Value {
                 Ok(v) => v,
                 Err(msg) => return rpc_error(id, -32602, &msg),
             };
-            let receipt = match load_receipt_file(Path::new(path)) {
-                Ok(r) => r,
-                Err(err) => return rpc_result(id, tool_text(err, true)),
-            };
             let loaded_manifest = match manifest_path {
                 Some(mp) => match Manifest::from_file(Path::new(mp)) {
                     Ok(pair) => Some(pair),
                     Err(err) => return rpc_result(id, tool_text(err.to_string(), true)),
                 },
                 None => None,
+            };
+            let manifest_ref = loaded_manifest.as_ref().map(|(m, raw)| (m, raw.as_slice()));
+            let target = Path::new(path);
+            if target.is_dir() {
+                if binary_path.is_some() {
+                    return rpc_result(
+                        id,
+                        tool_text(
+                            "binary_path applies to a single receipt file, not a directory"
+                                .to_string(),
+                            true,
+                        ),
+                    );
+                }
+                let receipt_map = match load_receipt_map_from_dir(target) {
+                    Ok(map) => map,
+                    Err(err) => return rpc_result(id, tool_text(err, true)),
+                };
+                let verification = verify_receipt_map(&receipt_map, manifest_ref);
+                return match serde_json::to_string_pretty(&verification) {
+                    Ok(text) => rpc_result(id, tool_text(text, false)),
+                    Err(e) => rpc_result(id, tool_text(format!("serialization error: {e}"), true)),
+                };
+            }
+            let receipt = match load_receipt_file(target) {
+                Ok(r) => r,
+                Err(err) => return rpc_result(id, tool_text(err, true)),
             };
             let binary_sha = match binary_path {
                 Some(bp) => match sha256_file(Path::new(bp)) {
@@ -481,7 +505,6 @@ fn handle_tools_call(id: Value, params: &Value, allow_run: bool) -> Value {
                 },
                 None => None,
             };
-            let manifest_ref = loaded_manifest.as_ref().map(|(m, raw)| (m, raw.as_slice()));
             let verification = verify_receipt(&receipt, manifest_ref, binary_sha.as_deref());
             match serde_json::to_string_pretty(&verification) {
                 Ok(text) => rpc_result(id, tool_text(text, false)),
